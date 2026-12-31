@@ -1,0 +1,21 @@
+{
+  "name": "xiaohe-pinyin-engine-build",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Build workspace for the Xiaohe Shuangpin browser engine (pinyin-pro + esbuild).",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node ../../tests/pinyin-engine.test.mjs",
+    "test:browser": "node browser-file-check.cjs",
+    "validate:rime": "node validate-rime.mjs",
+    "validate:vectors": "node validate-vectors.mjs",
+    "check:content": "node check-content-engine.mjs",
+    "sample": "node sample-analyze.mjs",
+    "verify": "node build.mjs && node validate-rime.mjs && node validate-vectors.mjs && node ../../tests/pinyin-engine.test.mjs && node check-content-engine.mjs && node browser-file-check.cjs"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "pinyin-pro": "3.29.5"
+  }
+}

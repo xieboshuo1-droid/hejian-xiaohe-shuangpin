@@ -1,0 +1,9 @@
+# pnpm 11 reads build-script policy from pnpm-workspace.yaml (allowBuilds).
+# esbuild is distributed with its platform binary as an optional dependency;
+# its postinstall only validates that binary and needs `node` on PATH, which
+# the bundled pnpm invocation used here does not guarantee. The build works
+# with the postinstall disabled, so it is explicitly denied.
+packages:
+  - '.'
+allowBuilds:
+  esbuild: false

@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+tests/e2e/node_modules/
+desktop/node_modules/
+tools/pinyin-build/node_modules/
+tools/content-build/node_modules/
+tools/mapping-check/.pylib/
+tools/mapping-check/__pycache__/
+**/__pycache__/
+*.pyc
+
+# build / packaging outputs
+desktop/release/
+desktop/release-test/
+desktop/app/
+dist/
+*.exe
+*.lnk
+*.log
+.tmp/
+tests/e2e/shots/
+
+# local research snapshots (third-party data; not redistributed)
+tools/mapping-check/research/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,7 @@
+# pnpm 11 build-script policy. Electron's postinstall downloads the runtime binary.
+packages:
+  - '.'
+allowBuilds:
+  electron: true
+minimumReleaseAgeExclude:
+  - electron@45.8.3

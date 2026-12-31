@@ -1,0 +1,50 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - name: Install content-build dependency (pinyin-pro)
+        run: pnpm install --dir tools/content-build
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          node tests/pinyin-engine.test.mjs
+          node tests/content-check.mjs
+          node tests/vector-check.mjs
+          node tests/memory.test.mjs
+          node tests/chapters.test.mjs
+
+  e2e:
+    name: browser E2E (Edge)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - name: Install E2E dependency (playwright-core)
+        run: pnpm install --dir tests/e2e
+      - name: Rebuild single-file app
+        run: node tools/build-single.mjs
+      - name: Run E2E
+        run: node tests/e2e/run.cjs

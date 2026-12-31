@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>XHPinyin file:// check</title>
+</head>
+<body>
+<pre id="out">loading…</pre>
+<script src="../../assets/js/pinyin-engine.js"></script>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  try {
+    var r = window.XHPinyin.analyze('小鹤双拼，让每个音节只需两键。');
+    out.textContent = JSON.stringify({
+      hasEngine: !!window.XHPinyin,
+      version: window.XHPinyin && window.XHPinyin.version,
+      codes: r.units.map(function (u) { return u.code; }).join(' '),
+      pinyin: r.units.map(function (u) { return u.pinyin; }).join(' '),
+      hanzi: r.hanziCount,
+      practice: r.practiceCount,
+      skipped: r.skipped.length,
+      yu: window.XHPinyin.charToCode('鱼').code,
+      ju: window.XHPinyin.charToCode('居').code,
+      nv: window.XHPinyin.charToCode('女').code
+    });
+  } catch (e) {
+    out.textContent = 'ERROR: ' + (e && e.stack || e);
+  }
+})();
+</script>
+</body>
+</html>

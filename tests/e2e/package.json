@@ -1,0 +1,13 @@
+{
+  "name": "hejian-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Browser end-to-end regression tests for 鹤键 · 小鹤双拼练习",
+  "scripts": {
+    "test": "node run.cjs",
+    "capture": "node capture.cjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}
