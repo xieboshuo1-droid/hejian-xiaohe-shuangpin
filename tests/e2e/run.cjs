@@ -1565,7 +1565,9 @@ async function closeSettings(page) {
     assert.ok(st.result.memory.wrongBookKeys.includes(wrongId));
     assert.equal(st.result.memory.cardRecords[0].firstTry, false);
     assert.equal(st.result.memory.cardRecords[0].wrong, true);
-    assert.ok(st.result.memory.cardRecords.every((r) => r.id !== wrongId || r.firstTry === false));
+    // 错题卡之后可能按权重回来并被答对，因此只要求首答失败记录存在，不要求它永远不再出现。
+    assert.ok(st.result.memory.cardRecords.some((r) => r.id === wrongId && r.firstTry === false && r.wrong === true));
+    assert.ok(st.result.memory.cardRecords.some((r) => r.id === wrongId), '错题卡应留在本组记录中');
     assert.equal(st.history.length, 1);
     assert.equal(st.history[0].memory.ruleVersion, 2);
     assert.equal(st.history[0].memory.cardCount, 6);
