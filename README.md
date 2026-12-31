@@ -436,6 +436,7 @@ node tests/chapters.test.mjs
 - `vector-check.mjs`：**2542 passed, 0 failed**
 - `memory.test.mjs`：**17 passed, 0 failed**
 - `chapters.test.mjs`：**10 passed, 0 failed**
+- GitHub Actions CI（`.github/workflows/tests.yml`）：main 与 `v1.4.0` tag 均 **success**（unit tests 含 memory 17 项 + Edge E2E 38 项）。
 - 浏览器 QA（`tests/e2e/run.cjs`）：**38 passed, 0 failed**，0 控制台错误；覆盖韵母 / 声母 / 单字 / 文章 / 章节小说 / **1.3M 字整本小说（无字数上限、按章懒解析、自动存档、刷新恢复）** / 记忆卡、计时与暂停、错误重按 / 自动跳过、导入 UTF-8 / GBK / UTF-16、60,000 字符长文、章节识别/整章阅读/逐章进度/下一章、拖拽导入、删除与清空、弱键专练、报告、深色主题、屏幕键盘、移动端布局、`file://` 持久化与单文件离线版；详见 [docs/qa-report.md](docs/qa-report.md) 与 [docs/chapter-reading.md](docs/chapter-reading.md)。
 - 桌面封装：Electron 独立 EXE（未签名，v1.4.0，**110,930,325 bytes**，SHA-256 `221A8D5AE524EFC2944EB282AAB7A608EDAF98C17F0452730D8438EC543ED882`）构建成功；本机关闭 Smart App Control 后实际运行通过，`--smoke-test` 与远程调试覆盖 **记忆卡 v1.4（K 双韵母、B 错题本、空格结算、重开报告保留错题本/权重）**，并保留 v1.3.1 的 **130 万字 / 123 章整本小说导入（约 0.7 秒）、自动存档、整章阅读、逐字进度、关闭重开恢复**；窗口标题、图标与布局正常。Edge 应用窗口（SAC 兼容备用）稳定副本已刷新为 940,238 bytes 并实拍 v1.4.0 记忆卡设置页；132 万字 / 125 章导入与刷新恢复、章节导入/整章阅读验证保留。详见 [docs/desktop-build.md](docs/desktop-build.md) 与 [docs/qa-report.md](docs/qa-report.md)。
 
