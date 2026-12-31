@@ -175,17 +175,84 @@ async function accelerateMemoryPreview(page) {
   await page.waitForTimeout(90);
 }
 
-/** 答对当前记忆卡：藏韵母时在输入框打韵母，藏键位时按键。 */
+/** 双韵母卡输入：连写；ü 用 v（等价写法，不依赖中文输入法）。 */
+function memorySpelling(card) {
+  const finals = Array.isArray(card.finals) && card.finals.length ? card.finals : [card.final];
+  return finals.map((f) => String(f).replace(/ü/g, 'v')).join('');
+}
+
+/** 答对当前记忆卡：藏韵母时在输入框依次输入全部韵母，藏键位时按键。 */
 async function answerMemoryCard(page) {
   const st = await state(page);
   const mem = st.session && st.session.memory;
   if (!mem || mem.phase !== 'recall') return;
   if (mem.hiddenRole === 'final') {
-    await page.keyboard.type(mem.card.final);
+    await page.keyboard.type(memorySpelling(mem.card));
   } else {
     await page.keyboard.press(mem.card.key);
   }
-  await page.waitForTimeout(160);
+  await page.waitForTimeout(180);
+}
+
+/** 把已练卡写进当前会话的存档（只影响本页内存，用于精确控制复习/双韵母/句子测试）。 */
+async function seedMemoryCards(page, except = []) {
+  await page.evaluate((skip) => {
+    const s = window.__HEJIAN__.getState();
+    const d = window.__HEJIAN__.getMemoryData();
+    const cards = {};
+    d.deck.forEach((c) => {
+      if (skip.indexOf(c.id) >= 0) return;
+      cards[c.id] = {
+        id: c.id, key: c.key, done: 1, firstTry: 1, errors: 0, attempts: 1,
+        totalMs: 1000, bestMs: 1000, lastMs: 1000, lastAt: Date.now(),
+        lastHidden: 'final', lastAccuracy: 100
+      };
+    });
+    s.memoryArchive = {
+      version: 2, cards, sentences: {}, wrongBook: {},
+      totals: {
+        sessions: 0, cards: 0, reviews: 0, newCards: 0, firstTry: 0, errors: 0, attempts: 0, totalMs: 0,
+        sentences: 0, sentenceUnits: 0, sentenceFirstTry: 0, sentenceErrors: 0, sentenceAttempts: 0, sentenceTotalMs: 0
+      },
+      updatedAt: Date.now()
+    };
+  }, except);
+}
+
+/** 清空当前记忆卡会话与结果，回到待机（不刷新页面）。 */
+async function resetMemorySession(page) {
+  await page.evaluate(() => {
+    const s = window.__HEJIAN__.getState();
+    s.session = null;
+    s.result = null;
+    s.modal = null;
+    s.view = 'practice';
+    s.ui.feedback = null;
+  });
+  await page.waitForTimeout(120);
+}
+
+/** 进入记忆卡模式，设为定数 20。 */
+async function openMemorySetup(page) {
+  await page.locator('[data-action="set-mode"][data-mode="memory"]').click();
+  await page.waitForTimeout(220);
+  await page.locator('[data-action="set-time-mode"][data-value="count"]').click();
+  await page.waitForTimeout(70);
+  await page.locator('[data-action="set-train-value"][data-kind="count"][data-value="20"]').click();
+  await page.waitForTimeout(70);
+}
+
+/** 逐键完成当前句子（只按正确键）。 */
+async function finishMemorySentence(page) {
+  let guard = 0;
+  while (guard < 160) {
+    const st = await state(page);
+    if (!st.session || st.session.memory.phase !== 'sentence') break;
+    const key = st.session.expectedKeys[st.session.stepIndex];
+    await page.keyboard.press('Shift+' + String(key).toUpperCase());
+    await page.waitForTimeout(45);
+    guard += 1;
+  }
 }
 
 async function openSettings(page) {
@@ -1240,14 +1307,14 @@ async function closeSettings(page) {
     return '0 external requests · history persisted on file://';
   });
 
-  console.log('\n[9] 记忆卡：键位 ↔ 韵母、3 秒预览、输入框、复习、句子与存档');
-  {
+  console.log('\n[9] 记忆卡：26 键位卡 / 34 韵母、复习直答、双韵母全对、错题权重与句子轮换');
+
+  await test('记忆卡 setup：旧 v1 清理；26 键位卡 / 34 韵母；53 句轮换与错题权重说明', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const p = await newPage(ctx, { url: baseUrl + '/' });
     await p.waitForSelector('.hero-title');
-    await p.evaluate(() => localStorage.clear());
-    // 旧版 v1 “音节卡”存档 + 旧记忆卡历史：新版本应丢弃/迁移，其他历史不影响
     await p.evaluate(() => {
+      localStorage.clear();
       localStorage.setItem('hejian.memory.v1', JSON.stringify({
         version: 1,
         cards: { feng: { id: 'feng', syllable: 'feng', initial: 'f', final: 'eng', done: 4 } },
@@ -1260,390 +1327,458 @@ async function closeSettings(page) {
     });
     await p.reload({ waitUntil: 'networkidle' });
     await p.waitForSelector('.hero-title');
-    await p.waitForTimeout(250);
-    await p.locator('[data-action="set-mode"][data-mode="memory"]').click();
-    await p.waitForTimeout(220);
-    await p.locator('[data-action="set-time-mode"][data-value="count"]').click();
-    await p.waitForTimeout(80);
-    await p.locator('[data-action="set-train-value"][data-kind="count"][data-value="20"]').click();
-    await p.waitForTimeout(80);
-
-    await test('记忆卡 setup：34 个韵母 ↔ 键位（K↔ing）、旧 v1 记忆数据被清理、4 个模式页签', async () => {
-      const tabs = await p.locator('.mode-tab').allInnerTexts();
-      assert.equal(tabs.length, 4);
-      assert.match(tabs[3], /记忆卡/);
-      assert.match(tabs[3], /3秒/);
-      const setup = await p.locator('.setup-card').innerText();
-      assert.match(setup, /看 3 秒/);
-      assert.match(setup, /键位 \+ 韵母/);
-      assert.match(setup, /K ↔ ing/);
-      assert.match(setup, /藏一半，打另一半/);
-      assert.match(setup, /留下键位就在输入框里打韵母/);
-      assert.match(setup, /留下韵母就按下它对应的键/);
-      assert.match(setup, /连成句/);
-      assert.match(setup, /每练 6 张/);
-      assert.match(setup, /已练 0 \/ 34 张/);
-      assert.match(await p.locator('.scope-badge').innerText(), /已练 0 \/ 34 张/);
-      assert.match(await p.locator('.daily-guide').innerText(), /记 3 秒/);
-      assert.equal(await p.locator('[data-action="start-session"]').innerText().then((t) => /开始记忆/.test(t)), true);
-      const st = await state(p);
-      assert.equal(Object.keys(st.memoryArchive.cards).length, 0, '旧 v1 记忆卡存档应被丢弃');
-      assert.equal(st.history.length, 0, '旧 v1 记忆卡历史应被清理');
-      const info = await p.evaluate(() => {
-        const d = window.__HEJIAN__.getMemoryData();
-        const ing = d.deck.find((c) => c.id === 'ing');
-        return { size: d.deck.length, ing: ing && { final: ing.final, key: ing.key, keyLabel: ing.keyLabel, initial: ing.initial, syllable: ing.syllable } };
-      });
-      assert.equal(info.size, 34);
-      assert.deepEqual(info.ing, { final: 'ing', key: 'k', keyLabel: 'K', initial: undefined, syllable: undefined });
-      return '4 tabs · 34 finals (K↔ing) · v1 memory data cleared';
+    await openMemorySetup(p);
+    const tabs = await p.locator('.mode-tab').allInnerTexts();
+    assert.equal(tabs.length, 4);
+    assert.match(tabs[3], /记忆卡/);
+    assert.match(tabs[3], /26卡/);
+    const setup = await p.locator('.setup-card').innerText();
+    assert.match(setup, /新卡看 3 秒，复习直接打/);
+    assert.match(setup, /复习卡不再 3 秒预看/);
+    assert.match(setup, /K ↔ ing \/ uai/);
+    assert.match(setup, /全部韵母，有两个就两个都打对/);
+    assert.match(setup, /错题本 \+ 权重/);
+    assert.match(setup, /最近 3 张不重复/);
+    assert.match(setup, /53 句轮换/);
+    assert.match(setup, /最近 4 句不重复/);
+    assert.match(setup, /已练 0 \/ 26 张键位卡 · 34 韵母/);
+    assert.match(await p.locator('.scope-badge').innerText(), /已练 0 \/ 26 张键位卡 · 34 韵母/);
+    const st = await state(p);
+    assert.equal(Object.keys(st.memoryArchive.cards).length, 0, '旧 v1 记忆卡存档应被丢弃');
+    assert.equal(st.history.length, 0, '旧 v1 记忆卡历史应被清理');
+    const info = await p.evaluate(() => {
+      const d = window.__HEJIAN__.getMemoryData();
+      const k = d.byId.k;
+      return {
+        size: d.deck.length,
+        finals: d.deck.reduce((n, c) => n + c.finals.length, 0),
+        sentences: d.sentences.length,
+        bank: window.XHMemory.SENTENCE_BANK.length,
+        k: { id: k.id, key: k.key, keyLabel: k.keyLabel, finals: k.finals, finalLabel: k.finalLabel, isMulti: k.isMulti },
+        ing: d.byId.ing.id,
+        iao: d.byId.iao.keyLabel
+      };
     });
-
-    await test('记忆卡：3 秒预览只显示 键位↔韵母；藏哪半答哪半（输韵母或按键）', async () => {
-      await p.locator('[data-action="start-session"]').click();
-      await p.waitForSelector('.memory-card');
-      await p.waitForTimeout(150);
-      let st = await state(p);
-      assert.equal(st.session.mode, 'memory');
-      assert.equal(st.session.stage, 'ready');
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.session.memory.previewRemainingMs, 3000);
-      assert.equal(st.session.started, false);
-      assert.equal(st.session.keystrokes, 0);
-      assert.equal(await p.locator('.memory-card--preview .memory-part').count(), 2);
-      assert.equal(await p.locator('.memory-card--preview [id="memoryCountdown"]').count(), 1);
-      const cd = Number(await p.locator('#memoryCountdown').innerText());
-      assert.ok(cd > 2 && cd <= 3.1, '预览倒计时应从 3 秒开始，实际 ' + cd);
-      const previewCard = st.session.memory.card;
-      const previewText = await p.locator('.memory-card--preview').innerText();
-      assert.match(previewText, /键位/);
-      assert.match(previewText, /韵母/);
-      assert.doesNotMatch(previewText, /声母/, '记忆卡不应再出现声母');
-      assert.match(previewText, /↔/);
-      assert.equal(previewCard.final, previewCard.id);
-      assert.equal(previewCard.keyLabel, previewCard.key.toUpperCase());
-      // 预览期间按键应被忽略，不计错也不启动计时
-      await p.keyboard.press('Shift+' + previewCard.key.toUpperCase());
-      await p.waitForTimeout(120);
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.session.errors, 0);
-      assert.equal(st.session.keystrokes, 0);
-      assert.equal(st.session.started, false);
-      // 等待真实的 3 秒结束（预览开始后约 3 秒）
-      const t0 = Date.now();
-      await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall', null, { timeout: 8000 });
-      const waited = Date.now() - t0;
-      assert.ok(waited > 1500 && waited < 5000, '从预览到回忆的等待应约 3 秒，实际剩余等待 ' + waited + 'ms');
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'recall');
-      assert.equal(st.session.started, false);
-      assert.equal(await p.locator('.memory-card--recall .memory-part').count(), 1);
-      const card = st.session.memory.card;
-      const finalHidden = card.hiddenRole === 'final';
-      const shownText = finalHidden ? card.keyLabel : card.final;
-      const askLabel = finalHidden ? '韵母' : '键位';
-      assert.equal(card.shownRole, finalHidden ? 'key' : 'final');
-      assert.equal(card.askRole, finalHidden ? 'final' : 'key');
-      assert.equal(card.targetKey, card.key, '答案永远是这张韵母卡的键位');
-      assert.equal(st.session.expectedKeys[0], card.key);
-      assert.equal(await p.locator('.memory-card--recall .memory-part strong').innerText(), shownText);
-      const askText = await p.locator('.memory-ask').innerText();
-      assert.match(askText, new RegExp(askLabel));
-      assert.equal((await p.locator('.memory-ask strong').innerText()).trim(), askLabel);
-      assert.match(await p.locator('.memory-card--recall').innerText(), new RegExp('留下' + (finalHidden ? '键位 ' + card.keyLabel + '；在输入框里打出它对应的韵母' : '韵母 ' + card.final + '；按下它对应的键')));
-      assert.equal(await p.locator('#memoryCountdown').count(), 0);
-      let mode;
-      if (finalHidden) {
-        // 藏韵母：输入框可见且自动聚焦，直接打字母
-        assert.equal(await p.locator('#memoryInput').count(), 1, '藏韵母时必须出现输入框');
-        assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.id), 'memoryInput', '输入框应自动聚焦');
-        await p.keyboard.type(card.final);
-        mode = 'text';
-      } else {
-        // 藏键位：不留输入框，按对应的键
-        assert.equal(await p.locator('#memoryInput').count(), 0);
-        await p.keyboard.press('Shift+' + card.key.toUpperCase());
-        mode = 'key';
-      }
-      await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
-      await p.waitForTimeout(220);
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.session.completed, 1);
-      assert.equal(st.session.correctUnits, 1);
-      assert.equal(st.session.started, true);
-      assert.equal(st.session.keystrokes, finalHidden ? card.final.length : 1);
-      const rec = st.session.memory.cardRecords[0];
-      assert.equal(rec.firstTry, true);
-      assert.equal(rec.hiddenRole, card.hiddenRole);
-      assert.equal(rec.inputMode, mode);
-      assert.equal(rec.typed, finalHidden ? card.final : card.keyLabel);
-      assert.ok(rec.elapsedMs > 0 && rec.elapsedMs < 2000, '第一张卡用时不应包含 3 秒预览，实际 ' + rec.elapsedMs);
-      assert.equal(st.memoryArchive.cards[rec.id].done, 1);
-      assert.equal(st.memoryArchive.cards[rec.id].firstTry, 1);
-      assert.equal(st.memoryArchive.cards[rec.id].key, card.key);
-      assert.equal(st.history.length, 0);
-      return 'preview 3s · ' + card.keyLabel + ' ↔ ' + card.final + ' · ' + askLabel + ' → ' + mode + ' · ' + rec.elapsedMs + 'ms first-try';
-    });
-
-    await test('记忆卡：答错重现同一张卡，错误时间计入本卡；答对才进下一张', async () => {
-      await accelerateMemoryPreview(p);
-      let st = await state(p);
-      assert.equal(st.session.memory.phase, 'recall');
-      const mem = st.session.memory;
-      const cardId = mem.card.id;
-      const hiddenRole = mem.card.hiddenRole;
-      const target = mem.card.targetKey;
-      assert.equal(target, mem.card.key, '重来后仍考同一张韵母卡的键位');
-      const archiveBefore = st.memoryArchive.cards[cardId] ? st.memoryArchive.cards[cardId].done : 0;
-      const completedBefore = st.session.completed;
-      const errorsBefore = st.session.errors;
-      let expectedAttempts;
-      if (hiddenRole === 'final') {
-        assert.equal(await p.locator('#memoryInput').count(), 1);
-        await p.keyboard.type('X'); // 韵母不以 x 开头，必错
-        expectedAttempts = mem.card.final.length + 1;
-      } else {
-        const wrong = target === 'q' ? 'w' : 'q';
-        await p.keyboard.press('Shift+' + wrong.toUpperCase());
-        expectedAttempts = 2;
-      }
-      await p.waitForTimeout(120);
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.session.memory.card.id, cardId, '答错后应重现同一张卡');
-      assert.equal(st.session.memory.card.hiddenRole, hiddenRole);
-      assert.equal(st.session.memory.card.targetKey, target);
-      assert.match(await p.locator('.memory-card--preview').innerText(), /没记住？再看一遍记忆卡/);
-      assert.equal(st.session.errors, errorsBefore + 1);
-      assert.equal(st.session.memory.cardErrors, 1);
-      assert.equal(st.session.memory.cardAttempts, 1);
-      assert.notEqual(st.session.memory.cardFirstKeyElapsed, null);
-      assert.equal(st.session.completed, completedBefore);
-      assert.equal(st.session.started, true);
-      assert.equal(st.history.length, 0);
-      assert.equal(st.memoryArchive.cards[cardId] ? st.memoryArchive.cards[cardId].done : 0, archiveBefore);
-      // 等一会儿再进入回忆并答对，错误时间应被算进本卡用时
-      await p.waitForTimeout(360);
-      await accelerateMemoryPreview(p);
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'recall');
-      if (hiddenRole === 'final') {
-        assert.equal(await p.locator('#memoryInput').count(), 1);
-        await p.keyboard.type(mem.card.final);
-      } else {
-        await p.keyboard.press('Shift+' + target.toUpperCase());
-      }
-      await p.waitForFunction((n) => window.__HEJIAN__.getState().session?.completed === n, completedBefore + 1, { timeout: 5000 });
-      await p.waitForTimeout(220);
-      st = await state(p);
-      assert.equal(st.session.completed, completedBefore + 1);
-      assert.equal(st.session.correctUnits, 1);
-      assert.equal(st.session.memory.phase, 'preview');
-      const rec = st.session.memory.cardRecords[st.session.memory.cardRecords.length - 1];
-      assert.equal(rec.id, cardId);
-      assert.equal(rec.firstTry, false);
-      assert.equal(rec.errors, 1);
-      assert.equal(rec.attempts, expectedAttempts);
-      assert.equal(rec.inputMode, hiddenRole === 'final' ? 'text' : 'key');
-      assert.ok(rec.elapsedMs >= 250, '本卡用时需包含答错后重看/重答时间，实际 ' + rec.elapsedMs);
-      assert.equal(st.memoryArchive.cards[cardId].done, archiveBefore + 1);
-      assert.equal(st.memoryArchive.cards[cardId].lastAccuracy, 0);
-      assert.ok(st.memoryArchive.cards[cardId].lastMs >= 250);
-      assert.equal(st.history.length, 0);
-      return 'wrong → same card · ' + rec.elapsedMs + 'ms including error · completed ' + st.session.completed;
-    });
-
-    await test('记忆卡：随机复习旧卡；练满 6 张后弹出只含已练韵母的句子', async () => {
-      let st = await state(p);
-      let guard = 0;
-      while (guard < 30) {
-        st = await state(p);
-        if (!st.session) break;
-        if (st.session.memory.phase === 'sentence') break;
-        if (st.session.memory.phase === 'preview') {
-          await accelerateMemoryPreview(p);
-          st = await state(p);
-        }
-        if (st.session.memory.phase === 'sentence') break;
-        if (st.session.memory.phase !== 'recall') {
-          await p.waitForTimeout(80);
-          continue;
-        }
-        await answerMemoryCard(p);
-        guard += 1;
-      }
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'sentence', '练 6 张后应进入句子阶段');
-      assert.ok(st.session.completed >= 6);
-      assert.ok(st.session.memory.cardRecords.some((r) => r.isReview), '应出现前面练过的复习卡');
-      const sentence = st.session.memory.sentence;
-      const archiveKeys = Object.keys(st.memoryArchive.cards);
-      assert.ok(sentence.units.length >= 3);
-      for (const u of sentence.units) {
-        assert.ok(archiveKeys.includes(u.final), '句子包含未练韵母：' + u.char + ' ' + u.final);
-      }
-      for (const final of sentence.finals) assert.ok(archiveKeys.includes(final));
-      assert.equal(st.session.memory.targetId, sentence.id);
-      assert.ok(sentence.text.length >= 4);
-      assert.equal((await p.locator('.memory-sentence').innerText()).trim(), sentence.text);
-      assert.equal(await p.locator('.memory-sentence-char.is-current').count(), 1);
-      assert.match(await p.locator('.memory-card--sentence').innerText(), /只用练过的韵母/);
-      // 句子阶段按错也要给出映射反馈；随后逐键敲完（大写同样可接受）
-      const st0 = await state(p);
-      const firstKey = st0.session.expectedKeys[0];
-      const wrong = firstKey === 'q' ? 'w' : 'q';
-      await p.keyboard.press('Shift+' + wrong.toUpperCase());
-      await p.waitForTimeout(80);
-      st = await state(p);
-      assert.equal(st.session.memory.phase, 'sentence');
-      assert.ok(st.session.memory.sentence.errors >= 1);
-      assert.equal(st.session.stepIndex, 0);
-      assert.equal(st.ui.feedback.kind, 'mapping');
-      const completedBefore = st.session.completed;
-      let guard2 = 0;
-      while (guard2 < 60) {
-        st = await state(p);
-        if (!st.session || st.session.memory.phase !== 'sentence') break;
-        const key = st.session.expectedKeys[st.session.stepIndex];
-        await p.keyboard.press('Shift+' + key.toUpperCase());
-        await p.waitForTimeout(65);
-        guard2 += 1;
-      }
-      st = await state(p);
-      assert.equal(st.session.completed, completedBefore, '完成句子不应改变卡片完成数');
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.session.memory.sentence, null);
-      assert.equal(st.session.memory.sentenceRecords.length, 1);
-      const srec = st.session.memory.sentenceRecords[0];
-      assert.equal(srec.id, sentence.id);
-      assert.equal(srec.units, sentence.units.length);
-      assert.equal(srec.firstTryUnits, sentence.units.length - 1, '句首错一次应只影响第一个字的一次正确');
-      assert.ok(srec.errors >= 1);
-      assert.ok(srec.elapsedMs > 0);
-      assert.equal(st.memoryArchive.sentences[sentence.id].done, 1);
-      assert.equal(st.memoryArchive.sentences[sentence.id].firstTryUnits, sentence.units.length - 1);
-      assert.ok(Math.abs(st.memoryArchive.sentences[sentence.id].lastAccuracy - ((sentence.units.length - 1) / sentence.units.length) * 100) < 1e-9);
-      return sentence.text + ' · ' + srec.units + ' 字 · firstTry ' + srec.firstTryUnits + ' · reviews ' + st.session.memory.reviewCount;
-    });
-
-    await test('记忆卡：空格主动结束；结算展示每卡用时/首答与句子记录', async () => {
-      let st = await state(p);
-      const completed = st.session.completed;
-      const sentences = st.session.memory.sentenceRecords.length;
-      await p.keyboard.press('Space');
-      await waitForResult(p);
-      st = await state(p);
-      assert.equal(st.result.mode, 'memory');
-      assert.equal(st.result.reason, 'manual');
-      assert.equal(st.result.completed, completed);
-      assert.equal(st.result.memory.cardRecords.length, completed);
-      assert.equal(st.result.memory.sentenceRecords.length, sentences);
-      assert.equal(st.result.saved, true);
-      assert.equal(st.history.length, 1);
-      assert.equal(st.history[0].mode, 'memory');
-      assert.equal(st.history[0].memory.ruleVersion, 2);
-      assert.equal(st.history[0].memory.cardCount, completed);
-      assert.equal(st.history[0].memory.sentencesDone, sentences);
-      assert.equal(st.session.memory.phase, 'preview');
-      assert.equal(st.memoryArchive.totals.sessions, 1);
-      const chips = await p.locator('.result-seal').innerText();
-      assert.equal(chips, '忆');
-      assert.equal(await p.locator('.memory-result-grid .memory-result-chip').count(), completed);
-      const chipAsks = await p.locator('.memory-result-chip__ask').allInnerTexts();
-      const recs = st.result.memory.cardRecords;
-      assert.equal(chipAsks.length, recs.length);
-      for (let i = 0; i < recs.length; i += 1) {
-        const ask = recs[i].hiddenRole === 'key' ? '键位' : '韵母';
-        const mode = recs[i].inputMode === 'text' ? '输入' : '按键';
-        assert.match(chipAsks[i], new RegExp('问' + ask + ' · ' + mode), '结算提问应与藏起的部分一致');
-      }
-      assert.equal(await p.locator('.memory-sentence-result').count(), sentences);
-      const resultText = await p.locator('.modal--result').innerText();
-      assert.match(resultText, /本组卡片/);
-      assert.match(resultText, /每张卡的时间从第一次输入起算/);
-      assert.match(resultText, /记忆句子/);
-      assert.match(resultText, /正确率按韵母卡第一次输入即正确计算/);
-      return completed + ' cards · ' + sentences + ' sentence · history saved';
-    });
-
-    await test('记忆卡：存档跨刷新保留；清空记录不删存档，清空存档回到空报告', async () => {
-      await closeResultToSetup(p);
-      await p.locator('.nav__item[data-view="report"]').click();
-      await p.waitForTimeout(400);
-      let st = await state(p);
-      assert.equal(await p.locator('.best-item').count(), 5);
-      assert.equal(await p.locator('.memory-archive-card').count(), 1);
-      const archiveRows = await p.locator('.memory-archive-table tbody tr').count();
-      assert.equal(archiveRows, Object.keys(st.memoryArchive.cards).length);
-      assert.match(await p.locator('.memory-archive-stats').innerText(), /卡片首答正确率/);
-      assert.match(await p.locator('.memory-archive-card').innerText(), /记住的每一个韵母/);
-      assert.match(await p.locator('.memory-archive-table thead').innerText(), /键位/);
-      assert.match(await p.locator('.memory-archive-table thead').innerText(), /韵母/);
-      const archivedSentenceText = st.memoryArchive.sentences && Object.keys(st.memoryArchive.sentences).length
-        ? st.memoryArchive.sentences[Object.keys(st.memoryArchive.sentences)[0]].text
-        : '';
-      assert.ok(archivedSentenceText);
-      assert.ok((await p.locator('.memory-archive-sentences').innerText()).includes(archivedSentenceText));
-      assert.match(await p.locator('.recent-card .session-table tbody tr').first().innerText(), /记忆卡/);
-      // 刷新后仍保留
-      await p.reload({ waitUntil: 'networkidle' });
-      await p.waitForSelector('.hero-title');
-      await p.locator('.nav__item[data-view="report"]').click();
-      await p.waitForTimeout(400);
-      st = await state(p);
-      assert.equal(Object.keys(st.memoryArchive.cards).length, archiveRows);
-      assert.ok(Object.keys(st.memoryArchive.cards).length >= 1);
-      assert.equal(st.history.length, 1);
-      assert.equal(await p.locator('.memory-archive-card').count(), 1);
-      // 只清空训练历史：存档仍在
-      await openSettings(p);
-      await p.locator('[data-action="ask-clear-history"]').click();
-      await p.waitForSelector('.modal--confirm');
-      await p.locator('[data-action="confirm-action"]').click();
-      await p.waitForTimeout(250);
-      st = await state(p);
-      assert.equal(st.history.length, 0);
-      assert.equal(Object.keys(st.memoryArchive.cards).length, archiveRows);
-      await closeSettings(p);
-      await p.locator('.nav__item[data-view="report"]').click();
-      await p.waitForTimeout(350);
-      assert.equal(await p.locator('.empty-state').count(), 0);
-      assert.equal(await p.locator('.memory-archive-card').count(), 1);
-      assert.equal(await p.locator('.recent-card .session-table tbody tr').count(), 0);
-      // 清空记忆卡存档：历史为空 + 存档为空 → 空状态
-      await openSettings(p);
-      await p.locator('[data-action="ask-clear-memory"]').click();
-      await p.waitForSelector('.modal--confirm');
-      await p.locator('[data-action="confirm-action"]').click();
-      await p.waitForTimeout(300);
-      st = await state(p);
-      assert.equal(Object.keys(st.memoryArchive.cards).length, 0);
-      assert.equal(Object.keys(st.memoryArchive.sentences).length, 0);
-      await closeSettings(p);
-      await p.locator('.nav__item[data-view="report"]').click();
-      await p.waitForTimeout(300);
-      assert.equal(await p.locator('.memory-archive-card').count(), 0);
-      assert.match(await p.locator('.empty-state h2').innerText(), /空白的一页/);
-      return archiveRows + ' archived finals · survived reload · clear controls independent';
-    });
-
+    assert.equal(info.size, 26);
+    assert.equal(info.finals, 34);
+    assert.equal(info.sentences, 53);
+    assert.equal(info.bank, 53);
+    assert.equal(info.ing, 'k');
+    assert.equal(info.iao, 'N');
+    assert.equal(info.k.finals.join('|'), 'ing|uai');
+    assert.equal(info.k.finalLabel, 'ing / uai');
+    assert.equal(info.k.isMulti, true);
     await ctx.close();
-  }
+    return '26 key cards / 34 finals · 53 sentences · v1 cleared · new rules shown';
+  });
 
-  await test('记忆卡：1366×768 练习态不滚动，390×844 无横向溢出', async () => {
+  await test('记忆卡：新卡 3 秒预览显示全部韵母；K 藏韵母时必须 ing + uai 两个都打对', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await openMemorySetup(p);
+    await seedMemoryCards(p, ['k']); // 只留 K 未练，保证抽到 K
+    await p.evaluate(() => { window.__oldRandom = Math.random; Math.random = () => 0.9; }); // 藏韵母
+    await p.locator('[data-action="start-session"]').click();
+    await p.waitForSelector('.memory-card');
+    await p.waitForTimeout(180);
+    let st = await state(p);
+    assert.equal(st.session.mode, 'memory');
+    assert.equal(st.session.stage, 'ready');
+    assert.equal(st.session.memory.phase, 'preview');
+    assert.equal(st.session.memory.previewRemainingMs, 3000);
+    assert.equal(st.session.memory.card.id, 'k');
+    assert.equal(st.session.memory.card.hiddenRole, 'final');
+    assert.deepEqual(st.session.memory.card.finals, ['ing', 'uai']);
+    assert.equal(await p.locator('.memory-card--preview [id="memoryCountdown"]').count(), 1);
+    const previewText = await p.locator('.memory-card--preview').innerText();
+    assert.match(previewText, /K/);
+    assert.match(previewText, /ing \/ uai/);
+    assert.match(previewText, /韵母（2 个）/);
+    assert.match(previewText, /两个都打对/);
+    assert.doesNotMatch(previewText, /声母/);
+    const cd = Number(await p.locator('#memoryCountdown').innerText());
+    assert.ok(cd > 2 && cd <= 3.1, '预览倒计时应从 3 秒开始，实际 ' + cd);
+    // 预览期间按键被忽略
+    await p.keyboard.press('Shift+K');
+    await p.waitForTimeout(120);
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'preview');
+    assert.equal(st.session.errors, 0);
+    assert.equal(st.session.started, false);
+    const t0 = Date.now();
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall', null, { timeout: 8000 });
+    const waited = Date.now() - t0;
+    assert.ok(waited > 1500 && waited < 5000, '从预览到作答应约 3 秒，实际 ' + waited + 'ms');
+    await p.waitForTimeout(140); // 等 renderAll 的输入框自动聚焦
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.memory.card.hiddenRole, 'final');
+    assert.equal(await p.locator('#memoryCountdown').count(), 0);
+    assert.equal(await p.locator('#memoryInput').count(), 1, '藏韵母时必须出现输入框');
+    assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.id), 'memoryInput');
+    assert.equal(await p.locator('.memory-card--recall .memory-part strong').innerText(), 'K');
+    assert.match(await p.locator('.memory-card--recall').innerText(), /两个都要打对/);
+    assert.match(await p.locator('.memory-card--recall').innerText(), /留下键位 K；依次输入它对应的全部韵母（ing \/ uai）/);
+    const placeholder = await p.locator('#memoryInput').getAttribute('placeholder');
+    assert.match(placeholder, /inguai/);
+    // 只打一个韵母：不算对，仍停在本题
+    await p.keyboard.type('ing');
+    await p.waitForTimeout(160);
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.completed, 0);
+    assert.equal(st.session.errors, 0);
+    assert.equal(await p.locator('#memoryInput').inputValue(), 'ing');
+    // 补上第二个韵母：两个都打对才完成
+    await p.keyboard.type('uai');
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
+    await p.waitForTimeout(200);
+    st = await state(p);
+    assert.equal(st.session.completed, 1);
+    assert.equal(st.session.correctUnits, 1);
+    assert.equal(st.session.errors, 0);
+    const rec = st.session.memory.cardRecords[0];
+    assert.equal(rec.id, 'k');
+    assert.equal(rec.firstTry, true);
+    assert.equal(rec.typed, 'inguai');
+    assert.equal(rec.finalLabel, 'ing / uai');
+    assert.equal(st.memoryArchive.cards.k.done, 1);
+    assert.equal(st.memoryArchive.cards.k.firstTry, 1);
+    assert.equal(Object.keys(st.memoryArchive.wrongBook).length, 0);
+    await p.evaluate(() => { Math.random = window.__oldRandom; });
+    await ctx.close();
+    return 'K ↔ ing / uai · preview 3s · ing→wait · inguai→done';
+  });
+
+  await test('记忆卡：复习卡不再 3 秒预看，直接作答', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await openMemorySetup(p);
+    await seedMemoryCards(p, []); // 26 张全部已练 → 只会出复习卡
+    const t0 = Date.now();
+    await p.locator('[data-action="start-session"]').click();
+    await p.waitForSelector('.memory-card');
+    await p.waitForTimeout(160);
+    let st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall', '复习卡应直接进入作答，不能进入 preview');
+    assert.equal(st.session.memory.card.isReview, true);
+    assert.ok(Date.now() - t0 < 2000, '复习卡不应等待 3 秒预览');
+    assert.equal(await p.locator('#memoryCountdown').count(), 0);
+    assert.equal(await p.locator('.memory-card--preview').count(), 0);
+    assert.match(await p.locator('.prompt-kicker').innerText(), /复习 · 直接作答/);
+    assert.match(await p.locator('.prompt-index').innerText(), /复习不预看/);
+    await answerMemoryCard(p);
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
+    await p.waitForTimeout(160);
+    st = await state(p);
+    const rec = st.session.memory.cardRecords[0];
+    assert.equal(rec.firstTry, true);
+    assert.equal(rec.isReview, true);
+    assert.ok(rec.elapsedMs < 2000, '复习卡用时不应包含 3 秒预览，实际 ' + rec.elapsedMs);
+    await ctx.close();
+    return 'review direct · no countdown · first-try in ' + rec.elapsedMs + 'ms';
+  });
+
+  await test('记忆卡：答错立即进错题本，不原地重复；最近 3 张不重复；空格结算', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await openMemorySetup(p);
+    await seedMemoryCards(p, []);
+    await p.locator('[data-action="start-session"]').click();
+    await p.waitForSelector('.memory-card');
+    await p.waitForTimeout(160);
+    let st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall');
+    const first = st.session.memory.card;
+    const wrongId = first.id;
+    const hidden = first.hiddenRole;
+    if (hidden === 'final') {
+      await p.keyboard.type('X');
+    } else {
+      const wrongKey = first.key === 'q' ? 'w' : 'q';
+      await p.keyboard.press('Shift+' + wrongKey.toUpperCase());
+    }
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'feedback', null, { timeout: 5000 });
+    await p.waitForTimeout(120);
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'feedback');
+    assert.equal(st.session.memory.card.id, wrongId);
+    assert.equal(st.session.completed, 1, '答错也计一次作答');
+    assert.equal(st.session.correctUnits, 0);
+    assert.equal(st.session.memory.cardRecords.length, 1);
+    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.session.memory.cardRecords[0].wrong, true);
+    assert.ok(st.session.memory.cardRecords[0].errors >= 1);
+    assert.equal(st.memoryArchive.wrongBook[wrongId].count, 1);
+    assert.equal(st.memoryArchive.wrongBook[wrongId].cardCount, 1);
+    assert.equal(st.session.memory.wrongBookKeys.includes(wrongId), true);
+    assert.ok(st.session.memory.recentCardIds.includes(wrongId));
+    const feedbackText = await p.locator('.memory-card--feedback').innerText();
+    assert.match(feedbackText, /已记入错题本/);
+    assert.match(feedbackText, /正确答案/);
+    assert.match(feedbackText, /这张卡已进错题本，之后按权重随机再出；最近 3 张内不会重复/);
+    assert.equal(await p.locator('#memoryInput').count(), 0, '答错后不应停在原卡等待重答');
+    assert.equal(await p.locator('.memory-card--feedback [id="memoryCountdown"]').count(), 0);
+    // 等反馈结束，自动换下一张；不能让刚错的卡立刻回来
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall' && window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
+    await p.waitForTimeout(120);
+    st = await state(p);
+    const ids = [wrongId];
+    const recentWindow = [wrongId];
+    let nextId = st.session.memory.card.id;
+    assert.notEqual(nextId, wrongId, '答错后不允许立即重复同一张卡');
+    assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.memory.card.isReview, true, '答错过的卡留待复习，直接作答');
+    for (let i = 0; i < 5; i += 1) {
+      st = await state(p);
+      assert.equal(st.session.memory.phase, 'recall');
+      const currentId = st.session.memory.card.id;
+      assert.ok(!recentWindow.includes(currentId), '最近 3 张内重复：' + currentId + '（历史 ' + recentWindow.join(',') + '）');
+      ids.push(currentId);
+      recentWindow.push(currentId);
+      while (recentWindow.length > 3) recentWindow.shift();
+      await answerMemoryCard(p);
+      await p.waitForFunction((n) => {
+        const s = window.__HEJIAN__.getState();
+        return s.session && s.session.completed === n && ['recall', 'sentence'].includes(s.session.memory.phase);
+      }, i + 2, { timeout: 6000 });
+      await p.waitForTimeout(80);
+    }
+    for (let i = 1; i < ids.length; i += 1) {
+      for (let k = Math.max(0, i - 3); k < i; k += 1) assert.notEqual(ids[i], ids[k], '3 张窗口内重复：' + ids.join(','));
+    }
+    st = await state(p);
+    assert.equal(ids.length, 6);
+    assert.equal(st.session.completed, 6);
+    assert.equal(st.session.memory.phase, 'sentence', '6 张后应进入句子阶段');
+    await p.keyboard.press('Space');
+    await waitForResult(p);
+    await p.waitForTimeout(280);
+    st = await state(p);
+    assert.equal(st.result.mode, 'memory');
+    assert.equal(st.result.reason, 'manual');
+    assert.equal(st.result.completed, 6);
+    assert.equal(st.result.memory.cardRecords.length, 6);
+    assert.ok(st.result.memory.wrongBookKeys.includes(wrongId));
+    assert.equal(st.result.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.result.memory.cardRecords[0].wrong, true);
+    assert.ok(st.result.memory.cardRecords.every((r) => r.id !== wrongId || r.firstTry === false));
+    assert.equal(st.history.length, 1);
+    assert.equal(st.history[0].memory.ruleVersion, 2);
+    assert.equal(st.history[0].memory.cardCount, 6);
+    const resultText = await p.locator('.modal--result').innerText();
+    assert.match(resultText, /错题本/);
+    assert.match(resultText, /不原地重来/);
+    assert.match(resultText, /最近 3 张不重复/);
+    assert.equal(await p.locator('.memory-result-grid .memory-result-chip').count(), 6);
+    const chipTexts = await p.locator('.memory-result-chip').allInnerTexts();
+    assert.ok(chipTexts.some((t) => /已入错题本/.test(t)));
+    await ctx.close();
+    return 'wrong→wrong book · no immediate repeat · 6 cards no 3-window repeats · saved';
+  });
+
+  await test('记忆卡：双韵母输错/漏一个也进错题本；错题本卡片稍后复习直接作答', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await openMemorySetup(p);
+    await seedMemoryCards(p, ['k']);
+    await p.evaluate(() => { window.__oldRandom = Math.random; Math.random = () => 0.9; });
+    await p.locator('[data-action="start-session"]').click();
+    await p.waitForSelector('.memory-card');
+    await accelerateMemoryPreview(p);
+    let st = await state(p);
+    assert.equal(st.session.memory.card.id, 'k');
+    assert.equal(st.session.memory.phase, 'recall');
+    await p.keyboard.type('ing');
+    await p.waitForTimeout(120);
+    await p.keyboard.type('x'); // 两个韵母没打全，还混入错误字母
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'feedback', null, { timeout: 5000 });
+    await p.waitForTimeout(120);
+    st = await state(p);
+    assert.equal(st.session.completed, 1);
+    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.memoryArchive.wrongBook.k.count, 1);
+    assert.equal(st.memoryArchive.wrongBook.k.cardCount, 1);
+    assert.equal(st.session.memory.recentCardIds.includes('k'), true);
+    const feedback = await p.locator('.memory-card--feedback').innerText();
+    assert.match(feedback, /K ↔ ing \/ uai/);
+    // 下一张必须是别的卡，不能立刻重来 K
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall', null, { timeout: 5000 });
+    await p.waitForTimeout(120);
+    st = await state(p);
+    assert.notEqual(st.session.memory.card.id, 'k');
+    assert.equal(st.session.memory.card.isReview, true);
+    await p.evaluate(() => { Math.random = window.__oldRandom; });
+    await ctx.close();
+    return 'K ing+x → wrong book · next card not K · review direct';
+  });
+
+  await test('记忆卡：句子库会轮换，最近 4 句不重复；句子中打错也增加对应键位权重', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await openMemorySetup(p);
+    await seedMemoryCards(p, []);
+    await p.locator('[data-action="start-session"]').click();
+    await p.waitForSelector('.memory-card');
+    await p.waitForTimeout(140);
+    // 把句子提前到本张之后
+    await p.evaluate(() => { window.__HEJIAN__.getState().session.memory.nextSentenceAt = 0; });
+    await answerMemoryCard(p);
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'sentence', null, { timeout: 6000 });
+    await p.waitForTimeout(120);
+    let st = await state(p);
+    const s1 = st.session.memory.sentence;
+    assert.ok(s1 && s1.units.length >= 5);
+    assert.equal(st.session.memory.sentenceRecords.length, 0);
+    const bank = await p.evaluate(() => window.XHMemory.SENTENCE_BANK.length);
+    assert.ok(bank >= 30, '句子库应足够多，实际 ' + bank);
+    assert.equal(st.session.memory.targetId, s1.id);
+    assert.equal((await p.locator('.memory-sentence').innerText()).trim(), s1.text);
+    // 句子里打错：计入当前字韵母所在键位的错题本与权重
+    const unit = st.session.current;
+    const unitCard = await p.evaluate((final) => {
+      const d = window.__HEJIAN__.getMemoryData();
+      const c = d.byId[final];
+      return c ? { id: c.id, key: c.key, finalLabel: c.finalLabel } : null;
+    }, unit.final);
+    assert.ok(unitCard);
+    const expected = st.session.expectedKeys[0];
+    const wrongKey = expected === 'q' ? 'w' : 'q';
+    await p.keyboard.press('Shift+' + wrongKey.toUpperCase());
+    await p.waitForTimeout(120);
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'sentence');
+    assert.ok(st.session.memory.sentence.errors >= 1);
+    assert.equal(st.memoryArchive.wrongBook[unitCard.id].count, 1);
+    assert.equal(st.memoryArchive.wrongBook[unitCard.id].sentenceCount, 1);
+    assert.equal(st.memoryArchive.wrongBook[unitCard.id].cardCount, 0);
+    await finishMemorySentence(p);
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase !== 'sentence', null, { timeout: 6000 });
+    await p.waitForTimeout(160);
+    st = await state(p);
+    assert.equal(st.session.memory.sentenceRecords.length, 1);
+    assert.equal(st.session.memory.sentenceRecords[0].id, s1.id);
+    assert.ok(st.session.memory.sentenceRecords[0].errors >= 1);
+    assert.ok(st.session.memory.recentSentenceIds.includes(s1.id));
+    assert.ok(st.memoryArchive.sentences[s1.id].errors >= 1);
+    assert.equal(st.session.memory.phase, 'recall');
+    // 再提前一句：下一句不应是刚刚那句
+    await p.evaluate(() => { window.__HEJIAN__.getState().session.memory.nextSentenceAt = 0; });
+    await answerMemoryCard(p);
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'sentence', null, { timeout: 6000 });
+    await p.waitForTimeout(120);
+    st = await state(p);
+    const s2 = st.session.memory.sentence;
+    assert.notEqual(s2.id, s1.id, '下一句不应重复刚用过的句子');
+    assert.ok(st.session.memory.recentSentenceIds.includes(s1.id));
+    assert.ok(s2.units.length >= 5);
+    await ctx.close();
+    return 'sentence 1 → 2 differ · bank ' + bank + ' · sentence wrong → wrongBook ' + unitCard.id + ' +1';
+  });
+
+  await test('记忆卡存档：旧 v2 韵母卡合并为键位卡；报告显示错题/权重；刷新保留；清空互相独立', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const p = await newPage(ctx, { url: baseUrl + '/' });
+    await p.waitForSelector('.hero-title');
+    await p.evaluate(() => {
+      localStorage.clear();
+      const now = Date.now();
+      localStorage.setItem('hejian.memory.v1', JSON.stringify({
+        version: 2,
+        cards: {
+          ing: { id: 'ing', final: 'ing', key: 'k', done: 2, firstTry: 1, errors: 1, attempts: 4, totalMs: 2000, bestMs: 900, lastMs: 1100, lastAt: now, lastHidden: 'final', lastAccuracy: 50 },
+          uai: { id: 'uai', final: 'uai', key: 'k', done: 1, firstTry: 1, errors: 0, attempts: 3, totalMs: 1500, bestMs: 1500, lastMs: 1500, lastAt: now - 1000, lastHidden: 'key', lastAccuracy: 100 },
+          iao: { id: 'iao', final: 'iao', key: 'n', done: 1, firstTry: 1, errors: 0, attempts: 3, totalMs: 1400, bestMs: 1400, lastMs: 1400, lastAt: now - 2000, lastHidden: 'final', lastAccuracy: 100 }
+        },
+        sentences: { 'm-mom-horse': { id: 'm-mom-horse', text: '妈妈骑马，马慢，妈妈骂马。', done: 1, units: 10, firstTryUnits: 8, errors: 2, attempts: 13, totalMs: 20000, bestMs: 20000, lastMs: 20000, lastAt: now - 3000, lastAccuracy: 80 } },
+        totals: { sessions: 3, cards: 4, newCards: 2, reviews: 2, firstTry: 3, errors: 1, attempts: 10, totalMs: 4900, sentences: 1, sentenceUnits: 10, sentenceFirstTry: 8, sentenceErrors: 2, sentenceAttempts: 13, sentenceTotalMs: 20000 }
+      }));
+      localStorage.setItem('hejian.history.v1', JSON.stringify([
+        { id: 'seed-history', ts: now - 5000, mode: 'memory', modeLabel: '记忆卡', title: '记忆卡', scopeLabel: '记忆卡', completed: 5, accuracy: 80, speed: 20, speedUnit: '卡/分', memory: { ruleVersion: 2, cardCount: 5, sentencesDone: 1 } }
+      ]));
+    });
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.waitForSelector('.hero-title');
+    await p.locator('.nav__item[data-view="report"]').click();
+    await p.waitForTimeout(420);
+    let st = await state(p);
+    assert.equal(Object.keys(st.memoryArchive.cards).length, 2, '旧 v2 的 ing/uai 应合并成 K 卡，加 N 卡');
+    assert.equal(st.memoryArchive.wrongBook.k.count, 1);
+    assert.equal(st.memoryArchive.wrongBook.k.cardCount, 1);
+    assert.equal(st.memoryArchive.wrongBook.k.sentenceCount, 0);
+    assert.equal(await p.locator('.memory-archive-card').count(), 1);
+    assert.equal(await p.locator('.memory-archive-table tbody tr').count(), 2);
+    const meta = await p.locator('.memory-archive-meta').innerText();
+    assert.match(meta, /已练 2 \/ 26 张键位卡（34 韵母）/);
+    assert.match(meta, /错题本 1 张 \/ 1 次/);
+    assert.match(meta, /句子 1 句/);
+    const thead = await p.locator('.memory-archive-table thead').innerText();
+    assert.match(thead, /错题 \/ 权重/);
+    const rows = await p.locator('.memory-archive-table tbody tr').allInnerTexts();
+    const kRow = rows.find((r) => /ing \/ uai/.test(r));
+    assert.ok(kRow, '报告应显示 K 卡的 ing / uai');
+    assert.match(kRow, /3 次/);
+    assert.match(kRow, /1 次 \/ 2/);
+    assert.match(await p.locator('.memory-archive-card').innerText(), /记住的每一个键位/);
+    assert.match(await p.locator('.memory-archive-card').innerText(), /错题.*权重/);
+    const archivedText = st.memoryArchive.sentences['m-mom-horse'].text;
+    assert.ok((await p.locator('.memory-archive-sentences').innerText()).includes(archivedText));
+    // 刷新后保留
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.waitForSelector('.hero-title');
+    await p.locator('.nav__item[data-view="report"]').click();
+    await p.waitForTimeout(380);
+    st = await state(p);
+    assert.equal(Object.keys(st.memoryArchive.cards).length, 2);
+    assert.equal(st.memoryArchive.wrongBook.k.count, 1);
+    assert.equal(await p.locator('.memory-archive-table tbody tr').count(), 2);
+    // 清空训练历史：存档/错题本仍在
+    await openSettings(p);
+    await p.locator('[data-action="ask-clear-history"]').click();
+    await p.waitForSelector('.modal--confirm');
+    await p.locator('[data-action="confirm-action"]').click();
+    await p.waitForTimeout(260);
+    st = await state(p);
+    assert.equal(st.history.length, 0);
+    assert.equal(Object.keys(st.memoryArchive.cards).length, 2);
+    assert.equal(st.memoryArchive.wrongBook.k.count, 1);
+    await closeSettings(p);
+    await p.locator('.nav__item[data-view="report"]').click();
+    await p.waitForTimeout(350);
+    assert.equal(await p.locator('.empty-state').count(), 0);
+    assert.equal(await p.locator('.memory-archive-card').count(), 1);
+    // 清空记忆卡存档：错题本/权重一起清空，报告回到空状态
+    await openSettings(p);
+    await p.locator('[data-action="ask-clear-memory"]').click();
+    await p.waitForSelector('.modal--confirm');
+    await p.locator('[data-action="confirm-action"]').click();
+    await p.waitForTimeout(300);
+    st = await state(p);
+    assert.equal(Object.keys(st.memoryArchive.cards).length, 0);
+    assert.equal(Object.keys(st.memoryArchive.sentences).length, 0);
+    assert.equal(Object.keys(st.memoryArchive.wrongBook).length, 0);
+    await closeSettings(p);
+    await p.locator('.nav__item[data-view="report"]').click();
+    await p.waitForTimeout(320);
+    assert.equal(await p.locator('.memory-archive-card').count(), 0);
+    assert.match(await p.locator('.empty-state h2').innerText(), /空白的一页/);
+    await ctx.close();
+    return 'legacy v2 merged · wrongBook/weight shown · reload persists · clear controls independent';
+  });
+
+  await test('记忆卡：1366×768 预览/复习不滚动，390×844 无横向溢出', async () => {
     const ctx1366 = await browser.newContext({ viewport: { width: 1366, height: 768 } });
     const q = await newPage(ctx1366, { url: baseUrl + '/' });
     await q.waitForSelector('.hero-title');
-    await q.locator('[data-action="set-mode"][data-mode="memory"]').click();
-    await q.waitForTimeout(220);
-    await q.locator('[data-action="set-time-mode"][data-value="count"]').click();
-    await q.waitForTimeout(80);
-    await q.locator('[data-action="set-train-value"][data-kind="count"][data-value="20"]').click();
+    await openMemorySetup(q);
     await q.locator('[data-action="start-session"]').click();
     await q.waitForSelector('.memory-card');
-    await q.waitForTimeout(220);
+    await q.waitForTimeout(180);
     let m = await q.evaluate(() => ({ phase: window.__HEJIAN__.getState().session.memory.phase, scrollH: document.documentElement.scrollHeight, innerH: innerHeight }));
     assert.equal(m.phase, 'preview');
     assert.equal(m.scrollH, m.innerH, '1366×768 记忆卡预览不应纵向滚动');
@@ -1651,125 +1786,31 @@ async function closeSettings(page) {
     m = await q.evaluate(() => ({ phase: window.__HEJIAN__.getState().session.memory.phase, hidden: window.__HEJIAN__.getState().session.memory.hiddenRole, input: !!document.getElementById('memoryInput'), scrollH: document.documentElement.scrollHeight, innerH: innerHeight }));
     assert.equal(m.phase, 'recall');
     assert.equal(m.input, m.hidden === 'final', '藏韵母时才显示输入框');
-    assert.equal(m.scrollH, m.innerH, '1366×768 记忆卡回忆（含输入框）不应纵向滚动');
+    assert.equal(m.scrollH, m.innerH, '1366×768 记忆卡作答（含输入框）不应纵向滚动');
     await ctx1366.close();
-
     const ctxMobile = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
     const r = await newPage(ctxMobile, { url: baseUrl + '/' });
     await r.waitForSelector('.hero-title');
-    await r.locator('[data-action="set-mode"][data-mode="memory"]').click();
-    await r.waitForTimeout(220);
+    await openMemorySetup(r);
     await r.locator('[data-action="start-session"]').click();
     await r.waitForSelector('.memory-card');
-    await r.waitForTimeout(220);
+    await r.waitForTimeout(180);
     m = await r.evaluate(() => ({ w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, phase: window.__HEJIAN__.getState().session.memory.phase }));
     assert.equal(m.phase, 'preview');
     assert.equal(m.w, m.c, '移动端记忆卡预览不应横向溢出');
     await accelerateMemoryPreview(r);
     m = await r.evaluate(() => ({ w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, phase: window.__HEJIAN__.getState().session.memory.phase }));
     assert.equal(m.phase, 'recall');
-    assert.equal(m.w, m.c, '移动端记忆卡回忆不应横向溢出');
+    assert.equal(m.w, m.c, '移动端记忆卡作答不应横向溢出');
     await ctxMobile.close();
-    return '1366×768 fits preview/recall (with input box); 390×844 no horizontal overflow';
-  });
-
-  await test('记忆卡：在输入框输入韵母（大小写不敏感；打错重现，时间含错误）', async () => {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    const p = await newPage(ctx, { url: baseUrl + '/' });
-    await p.waitForSelector('.hero-title');
-    await p.locator('[data-action="set-mode"][data-mode="memory"]').click();
-    await p.waitForTimeout(220);
-    await p.locator('[data-action="set-time-mode"][data-value="count"]').click();
-    await p.waitForTimeout(80);
-    await p.locator('[data-action="set-train-value"][data-kind="count"][data-value="20"]').click();
-    await p.waitForTimeout(80);
-    await p.locator('[data-action="start-session"]').click();
-    await p.waitForSelector('.memory-card');
-    await p.evaluate(() => { window.__HEJIAN__.getState().session.memory.nextSentenceAt = 999; });
-    let target = null;
-    let spelling = '';
-    for (let i = 0; i < 16; i += 1) {
-      let st = await state(p);
-      if (st.session.memory.phase === 'preview') {
-        await accelerateMemoryPreview(p);
-        st = await state(p);
-      }
-      if (st.session.memory.phase === 'sentence') throw new Error('输入框测试还没找到合适题就进入了句子');
-      if (st.session.memory.phase !== 'recall') continue;
-      const card = st.session.memory.card;
-      // 找一张“藏韵母、多字母、纯 a-z”的卡，验证输入框
-      if (card.hiddenRole === 'final' && /^[a-z]{2,}$/.test(card.final)) {
-        target = card;
-        spelling = card.final;
-        break;
-      }
-      await answerMemoryCard(p);
-    }
-    assert.ok(target, '应能找到一张藏韵母的多字母韵母卡');
-    let st = await state(p);
-    assert.equal(st.session.memory.phase, 'recall');
-    assert.equal(st.session.memory.card.id, target.id);
-    assert.equal(st.session.memory.card.hiddenRole, 'final');
-    assert.equal(st.session.memory.card.askRole, 'final');
-    assert.equal(st.session.memory.card.targetKey, target.key);
-    assert.equal(await p.locator('#memoryInput').count(), 1);
-    assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.id), 'memoryInput');
-    assert.equal(await p.locator('.memory-card--recall .memory-part strong').innerText(), target.keyLabel);
-    assert.match(await p.locator('.memory-ask').innerText(), /韵母/);
-    const keysBefore = st.session.keystrokes;
-    const errorsBefore = st.session.errors;
-    const completedBefore = st.session.completed;
-    const archiveBefore = st.memoryArchive.cards[target.id] ? st.memoryArchive.cards[target.id].done : 0;
-    // 打错：输入框清空，重现同一张卡，错误时间保留
-    await p.keyboard.type('X');
-    await p.waitForTimeout(120);
-    st = await state(p);
-    assert.equal(st.session.memory.phase, 'preview');
-    assert.equal(st.session.memory.card.id, target.id);
-    assert.equal(st.session.memory.cardErrors, 1);
-    assert.equal(st.session.errors, errorsBefore + 1);
-    assert.equal(st.session.keystrokes, keysBefore + 1);
-    assert.match(await p.locator('.memory-card--preview').innerText(), /没记住？再看一遍记忆卡/);
-    // 再看一遍后用大写完整打出来
-    await p.waitForTimeout(320);
-    await accelerateMemoryPreview(p);
-    st = await state(p);
-    assert.equal(st.session.memory.phase, 'recall');
-    assert.equal(await p.locator('#memoryInput').count(), 1);
-    assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.id), 'memoryInput');
-    await p.keyboard.type(spelling.toUpperCase());
-    await p.waitForFunction((n) => window.__HEJIAN__.getState().session?.completed === n, completedBefore + 1, { timeout: 5000 });
-    await p.waitForTimeout(200);
-    st = await state(p);
-    assert.equal(st.session.completed, completedBefore + 1);
-    const rec = st.session.memory.cardRecords[st.session.memory.cardRecords.length - 1];
-    assert.equal(rec.id, target.id);
-    assert.equal(rec.firstTry, false);
-    assert.equal(rec.hiddenRole, 'final');
-    assert.equal(rec.inputMode, 'text');
-    assert.equal(rec.typed, spelling);
-    assert.equal(rec.errors, 1);
-    assert.equal(rec.attempts, spelling.length + 1);
-    assert.ok(rec.elapsedMs > 600, '打错后重新记忆与输入的时间应计入本卡，实际 ' + rec.elapsedMs);
-    assert.equal(st.memoryArchive.cards[target.id].done, archiveBefore + 1);
-    if (archiveBefore === 0) {
-      assert.equal(st.memoryArchive.cards[target.id].firstTry, 0);
-      assert.equal(st.memoryArchive.cards[target.id].lastAccuracy, 0);
-    }
-    assert.equal(st.history.length, 0);
-    await ctx.close();
-    return target.keyLabel + ' ↔ ' + target.final + ' → 输入 ' + spelling.toUpperCase() + ' · ' + rec.elapsedMs + 'ms incl. error';
+    return '1366×768 fits preview/recall; 390×844 no horizontal overflow';
   });
 
   await test('记忆卡：定数到量与计时到点都会自动结算', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const p = await newPage(ctx, { url: baseUrl + '/' });
     await p.waitForSelector('.hero-title');
-    await p.locator('[data-action="set-mode"][data-mode="memory"]').click();
-    await p.waitForTimeout(220);
-    await p.locator('[data-action="set-time-mode"][data-value="count"]').click();
-    await p.waitForTimeout(80);
-    await p.locator('[data-action="set-train-value"][data-kind="count"][data-value="20"]').click();
+    await openMemorySetup(p);
     await p.locator('[data-action="start-session"]').click();
     await p.waitForSelector('.memory-card');
     await p.evaluate(() => { window.__HEJIAN__.getState().session.countTarget = 2; });
@@ -1798,13 +1839,13 @@ async function closeSettings(page) {
     st = await state(p);
     assert.equal(st.session.memory.phase, 'recall');
     await answerMemoryCard(p);
-    await p.waitForTimeout(1500);
+    await p.waitForTimeout(1600);
     await waitForResult(p);
     st = await state(p);
     assert.equal(st.result.reason, 'time');
     assert.equal(st.result.timed, true);
     assert.equal(st.result.completed, 1);
-    assert.ok(st.result.durationSec <= 1.5);
+    assert.ok(st.result.durationSec <= 1.6);
     assert.equal(st.result.saved, true);
     await closeResultToSetup(p);
     await ctx.close();

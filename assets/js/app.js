@@ -55,7 +55,8 @@
     tick: null,
     flash: null,
     advance: null,
-    memoryPreview: null
+    memoryPreview: null,
+    memoryAdvance: null
   };
 
   let audioCtx = null;
@@ -501,6 +502,59 @@
     return new Set(Object.keys(state.memoryArchive.cards || {}));
   }
 
+  /** 已练过的韵母 = 已练键位卡包含的全部韵母（双韵母键一次覆盖两个）。 */
+  function memoryPracticedFinals() {
+    const data = ensureMemoryData();
+    const keys = memoryPracticedSet();
+    const finals = new Set();
+    data.deck.forEach((card) => {
+      if (keys.has(card.id)) card.finals.forEach((f) => finals.add(f));
+    });
+    return finals;
+  }
+
+  function memoryWrongBook() {
+    return (state.memoryArchive && state.memoryArchive.wrongBook) || {};
+  }
+
+  /** 每张键位卡的权重：基础 1 + 错题本中的错误次数。 */
+  function memoryWeights() {
+    const data = ensureMemoryData();
+    const book = memoryWrongBook();
+    const out = {};
+    data.deck.forEach((card) => { out[card.id] = MEM.cardWeight(book, card.id); });
+    return out;
+  }
+
+  function memorySentenceUsage() {
+    const out = {};
+    const sentences = (state.memoryArchive && state.memoryArchive.sentences) || {};
+    Object.keys(sentences).forEach((id) => { out[id] = Number(sentences[id].done) || 0; });
+    return out;
+  }
+
+  function stopMemoryAdvanceTimer() {
+    if (timers.memoryAdvance) {
+      window.clearTimeout(timers.memoryAdvance);
+      timers.memoryAdvance = null;
+    }
+  }
+
+  function clearSessionState() {
+    stopTick();
+    clearAdvanceTimer();
+    clearFlashTimer();
+    stopMemoryPreviewTimer();
+    stopMemoryAdvanceTimer();
+    state.session = null;
+    state.result = null;
+    state.ui.feedback = null;
+    state.ui.flashKey = null;
+    state.ui.flashType = null;
+    state.ui.targetKey = null;
+    state.ui.previewKey = null;
+  }
+
   function memoryTarget(session) {
     if (!session || !session.memory) return null;
     const data = ensureMemoryData();
@@ -725,27 +779,13 @@
     }, 230);
   }
 
-  function clearSessionState() {
-    stopTick();
-    clearAdvanceTimer();
-    clearFlashTimer();
-    stopMemoryPreviewTimer();
-    state.session = null;
-    state.result = null;
-    state.ui.feedback = null;
-    state.ui.flashKey = null;
-    state.ui.flashType = null;
-    state.ui.targetKey = null;
-    state.ui.previewKey = null;
-  }
-
   /* ======================================================================
      会话：出题与开始
      ====================================================================== */
   function practiceScopeLabel(mode) {
     const p = state.practice;
     if (mode === 'memory') {
-      return '3 秒记忆 · ' + (state.memoryDeckSize || 0) + ' 张音节';
+      return '新卡预看 3 秒 · 复习直接作答 · ' + (state.memoryDeckSize || 0) + ' 张键位卡 / 34 韵母';
     }
     if (mode === 'final') {
       if (p.focusKeys && p.focusKeys.length) return '弱键专练 · ' + p.focusKeys.map((k) => k.toUpperCase()).join(' / ');
@@ -1159,44 +1199,56 @@
 
   function beginMemoryCard(session, card, isReview) {
     const mem = session.memory;
-    // 记忆卡是“键位 ↔ 韵母”：随机藏键位或藏韵母。
-    // 藏韵母 → 留下键位，在输入框里打出韵母；藏键位 → 留下韵母，按对应的键。
+    // 新卡：先看键位与全部韵母 3 秒；复习卡：不预看，直接作答。
+    // 随机藏键位（留下全部韵母，按对应键）或藏韵母（留下键位，输入该键的全部韵母）。
     const hiddenRole = MEM.pickHiddenRole();
     const question = MEM.cardQuestion(card, hiddenRole);
+    const finals = card.finals.slice();
+    const review = !!isReview;
     mem.card = {
       id: card.id,
-      final: card.final,
       key: card.key,
       keyLabel: card.keyLabel,
+      finals,
+      finalLabel: card.finalLabel,
+      final: card.finalLabel,
       hiddenRole,
       shownRole: question.shownRole,
       askRole: question.askRole,
       targetKey: card.key,
-      isReview: !!isReview
+      targetFinals: finals,
+      isReview: review
     };
     mem.hiddenRole = hiddenRole;
     mem.shownRole = question.shownRole;
     mem.askRole = question.askRole;
     mem.targetKey = card.key;
-    mem.phase = 'preview';
-    mem.previewRemainingMs = MEM.PREVIEW_MS;
-    mem.previewStartedAt = performance.now();
+    mem.phase = review ? 'recall' : 'preview';
+    mem.previewRemainingMs = review ? 0 : MEM.PREVIEW_MS;
+    mem.previewStartedAt = review ? null : performance.now();
     mem.retryNote = false;
+    mem.feedbackAnswer = null;
     mem.cardFirstKeyElapsed = null;
     mem.cardErrors = 0;
     mem.cardAttempts = 0;
     mem.spellingBuffer = '';
     mem.inputMode = hiddenRole === 'final' ? 'text' : 'key';
+    if (!Array.isArray(mem.recentCardIds)) mem.recentCardIds = [];
+    mem.recentCardIds.push(card.id);
+    while (mem.recentCardIds.length > MEM.RECENT_CARD_WINDOW) mem.recentCardIds.shift();
     session.current = {
       id: card.id,
-      final: card.final,
       key: card.key,
       keyLabel: card.keyLabel,
+      finals,
+      finalLabel: card.finalLabel,
+      final: card.finalLabel,
       hiddenRole,
       shownRole: question.shownRole,
       askRole: question.askRole,
       targetKey: card.key,
-      isReview: !!isReview
+      targetFinals: finals,
+      isReview: review
     };
     session.expectedKeys = [card.key];
     session.stepRoles = ['final'];
@@ -1210,8 +1262,9 @@
     state.ui.flashKey = null;
     state.ui.flashType = null;
     stopMemoryPreviewTimer();
+    stopMemoryAdvanceTimer();
     renderAll();
-    startMemoryPreviewTimer(session);
+    if (!review) startMemoryPreviewTimer(session);
   }
 
   function selectNextMemoryCard(session) {
@@ -1219,13 +1272,14 @@
     const data = ensureMemoryData();
     const mem = session.memory;
     const practiced = memoryPracticedSet();
+    const practicedFinals = memoryPracticedFinals();
     let target = memoryTarget(session);
     if (!target) {
-      target = MEM.chooseTargetSentence(data.sentences, practiced, mem.lastSentenceId) || data.sentences[0];
+      target = MEM.chooseTargetSentence(data.sentences, practicedFinals, mem.recentSentenceIds || [], Math.random, memorySentenceUsage()) || data.sentences[0];
       mem.targetId = target.id;
     }
     const due = session.completed >= mem.nextSentenceAt;
-    if (due && MEM.sentenceReady(target, practiced)) {
+    if (due && target && MEM.sentenceReady(target, practicedFinals)) {
       enterMemorySentence(session, target);
       return;
     }
@@ -1234,6 +1288,9 @@
       target,
       cardById: data.byId,
       practiced,
+      wrongBook: memoryWrongBook(),
+      weights: memoryWeights(),
+      recentIds: mem.recentCardIds || [],
       lastId: mem.card ? mem.card.id : null,
       completed: session.completed,
       due,
@@ -1264,11 +1321,10 @@
     const timed = state.practice.timeMode === 'timed';
     const session = baseSession('memory', {
       timed,
-      scopeLabel: '3 秒记忆 · ' + data.deck.length + ' 张韵母 · 每 ' + MEM.SENTENCE_EVERY + ' 张一句',
+      scopeLabel: '新卡预看 3 秒 · 复习直接作答 · ' + data.deck.length + ' 张键位卡 / 34 韵母',
       title: '记忆卡'
     });
-    const practiced = memoryPracticedSet();
-    const target = MEM.chooseTargetSentence(data.sentences, practiced, null) || data.sentences[0];
+    const target = MEM.chooseTargetSentence(data.sentences, memoryPracticedFinals(), [], Math.random, memorySentenceUsage()) || data.sentences[0];
     session.pool = [];
     session.queue = [];
     session.memory = {
@@ -1281,6 +1337,7 @@
       previewRemainingMs: MEM.PREVIEW_MS,
       previewStartedAt: null,
       retryNote: false,
+      feedbackAnswer: null,
       cardFirstKeyElapsed: null,
       cardErrors: 0,
       cardAttempts: 0,
@@ -1296,7 +1353,10 @@
       reviewCount: 0,
       newCount: 0,
       sentencesShown: 0,
-      lastSentenceId: null
+      lastSentenceId: null,
+      recentCardIds: [],
+      recentSentenceIds: [],
+      wrongBookKeys: []
     };
     state.session = session;
     state.result = null;
@@ -1311,11 +1371,15 @@
     clearAdvanceTimer();
     clearFlashTimer();
     stopMemoryPreviewTimer();
+    stopMemoryAdvanceTimer();
     const choice = MEM.pickNextCard({
       deck: data.deck,
       target,
       cardById: data.byId,
-      practiced,
+      practiced: memoryPracticedSet(),
+      wrongBook: memoryWrongBook(),
+      weights: memoryWeights(),
+      recentIds: [],
       lastId: null,
       completed: 0,
       due: false,
@@ -1337,18 +1401,19 @@
     beginMemoryCard(session, choice.card, !!choice.isReview);
   }
 
-  function completeMemoryCard(session) {
+  /** 记录一次卡片作答（对/错都计一次），写入存档并返回记录。 */
+  function recordMemoryCardOutcome(session, firstTry) {
     const mem = session.memory;
     const card = mem && mem.card;
-    if (!card) return;
-    const firstTry = !session.unitHadError;
+    if (!card) return null;
+    const first = !!firstTry;
     const elapsed = Math.max(0, currentElapsedMs(session) - (mem.cardFirstKeyElapsed || 0));
-    // 记忆卡只考键位 ↔ 韵母；逐键统计记在该韵母的键上（韵母侧）。
-    bumpStat(session.keyStats, card.key, !firstTry);
+    // 记忆卡只考“键位 ↔ 韵母”；逐键统计记在该键上（韵母侧）。
+    bumpStat(session.keyStats, card.key, !first);
     if (!session.roleStats.final) session.roleStats.final = {};
-    bumpStat(session.roleStats.final, card.key, !firstTry);
+    bumpStat(session.roleStats.final, card.key, !first);
     session.completed += 1;
-    if (firstTry) {
+    if (first) {
       session.correctUnits += 1;
       session.combo = (session.combo || 0) + 1;
       if (session.combo > session.bestCombo) session.bestCombo = session.combo;
@@ -1356,18 +1421,21 @@
       session.combo = 0;
     }
     const rec = {
-      id: card.final,
-      final: card.final,
+      id: card.id,
+      final: card.finalLabel,
+      finals: card.finals.slice(),
+      finalLabel: card.finalLabel,
       key: card.key,
       keyLabel: card.keyLabel,
       hiddenRole: card.hiddenRole,
       askRole: card.hiddenRole === 'final' ? 'final' : 'key',
-      hiddenText: card.hiddenRole === 'final' ? card.final : card.keyLabel,
-      shownText: card.hiddenRole === 'final' ? card.keyLabel : card.final,
+      hiddenText: card.hiddenRole === 'final' ? card.finalLabel : card.keyLabel,
+      shownText: card.hiddenRole === 'final' ? card.keyLabel : card.finalLabel,
       elapsedMs: Math.round(elapsed),
       errors: mem.cardErrors,
-      attempts: mem.cardAttempts,
-      firstTry,
+      attempts: Math.max(1, mem.cardAttempts),
+      firstTry: first,
+      wrong: !first,
       inputMode: card.hiddenRole === 'final' ? 'text' : 'key',
       typed: card.hiddenRole === 'final' ? (mem.spellingBuffer || '') : card.keyLabel,
       isReview: !!card.isReview
@@ -1378,6 +1446,12 @@
     stopMemoryPreviewTimer();
     state.ui.feedback = null;
     state.ui.targetKey = null;
+    return rec;
+  }
+
+  function completeMemoryCard(session) {
+    const rec = recordMemoryCardOutcome(session, true);
+    if (!rec) return;
     if (!session.timed && session.completed >= session.countTarget) {
       finishSession('count');
       return;
@@ -1389,26 +1463,56 @@
     selectNextMemoryCard(session);
   }
 
-  function memoryWrong(session, key) {
+  /**
+   * 答错：记入错题本（持久化、权重 +1），这一次卡片也计入已练；
+   * 不原地重来——展示正确答案约 1 秒后换下一张，最近 3 张内不会重复。
+   */
+  function wrongMemoryCard(session, key) {
     const mem = session.memory;
+    const card = mem && mem.card;
+    if (!card) return;
     session.errors += 1;
     if (key) session.wrongKeys[key] = (session.wrongKeys[key] || 0) + 1;
     mem.cardErrors += 1;
     mem.spellingBuffer = '';
     if (key) setFlash(key, 'wrong');
     playSound('wrong');
-    session.stepErrors[0] = true;
+    if (session.stepErrors) session.stepErrors[0] = true;
     session.unitHadError = true;
     session.combo = 0;
-    state.ui.feedback = { type: 'error', kind: 'memory', text: '没记住？再看一遍记忆卡，记住它。' };
+    state.memoryArchive = MEM.noteWrong(state.memoryArchive, card.key, 'card', Date.now());
+    saveMemoryArchive();
+    if (!Array.isArray(mem.wrongBookKeys)) mem.wrongBookKeys = [];
+    if (mem.wrongBookKeys.indexOf(card.key) < 0) mem.wrongBookKeys.push(card.key);
+    mem.feedbackAnswer = {
+      key: card.key,
+      keyLabel: card.keyLabel,
+      finals: card.finals.slice(),
+      finalLabel: card.finalLabel,
+      hiddenRole: card.hiddenRole,
+      askRole: card.hiddenRole === 'final' ? 'final' : 'key'
+    };
+    mem.phase = 'feedback';
+    recordMemoryCardOutcome(session, false);
+    state.ui.feedback = { type: 'error', kind: 'memory', text: '已记入错题本 · ' + card.keyLabel + ' ↔ ' + card.finalLabel + '；稍后按权重再练。' };
     state.ui.targetKey = null;
-    mem.phase = 'preview';
-    mem.previewRemainingMs = MEM.PREVIEW_MS;
-    mem.previewStartedAt = performance.now();
-    mem.retryNote = true;
-    stopMemoryPreviewTimer();
+    session.locked = true;
     renderAll();
-    startMemoryPreviewTimer(session);
+    timers.memoryAdvance = window.setTimeout(function () {
+      timers.memoryAdvance = null;
+      if (state.session !== session || session.stage === 'ended') return;
+      session.locked = false;
+      state.ui.feedback = null;
+      if (!session.timed && session.completed >= session.countTarget) {
+        finishSession('count');
+        return;
+      }
+      if (session.timed && currentElapsedMs(session) / 1000 >= session.limitSec) {
+        finishSession('time');
+        return;
+      }
+      selectNextMemoryCard(session);
+    }, MEM.WRONG_FEEDBACK_MS);
   }
 
   /** 留下韵母、藏起键位：按下它对应的键。 */
@@ -1429,16 +1533,20 @@
       completeMemoryCard(session);
       return;
     }
-    memoryWrong(session, key);
+    wrongMemoryCard(session, key);
   }
 
-  /** 留下键位、藏起韵母：在输入框里打出韵母（大小写不限）。 */
+  /**
+   * 留下键位、藏起韵母：在输入框里打出该键的全部韵母。
+   * 单韵母直接输入；双韵母需要两个都打对（如 inguai / ing/uai，顺序不限，大小写不限）。
+   * 空格保留给“结束本组”，所以双韵母请连写或用 / , 分隔。
+   */
   function processMemoryInput(value, inputEl) {
     const session = state.session;
     if (!session || session.mode !== 'memory' || !session.memory) return;
     const mem = session.memory;
     const card = mem.card;
-    if (!card || mem.phase !== 'recall' || mem.hiddenRole !== 'final') return;
+    if (!card || mem.phase !== 'recall' || mem.hiddenRole !== 'final' || session.locked) return;
     if (session.stage === 'paused' || session.stage === 'ended') return;
     if (!session.started) beginTimer(session);
     if (mem.cardFirstKeyElapsed == null) mem.cardFirstKeyElapsed = currentElapsedMs(session);
@@ -1449,9 +1557,10 @@
     }
     session.keystrokes += 1;
     mem.cardAttempts += 1;
-    const match = MEM.matchSpelling(card.final, raw);
+    const finals = (card.finals && card.finals.length) ? card.finals : [card.final];
+    const match = MEM.matchFinals(finals, raw);
     if (match.complete) {
-      mem.spellingBuffer = raw;
+      mem.spellingBuffer = match.buffer;
       mem.inputMode = 'text';
       state.ui.feedback = null;
       state.ui.targetKey = null;
@@ -1465,7 +1574,7 @@
       return;
     }
     if (inputEl) inputEl.value = '';
-    memoryWrong(session, '');
+    wrongMemoryCard(session, '');
   }
 
   function assignMemorySentenceUnit(session, index) {
@@ -1545,7 +1654,10 @@
     mem.sentence = null;
     mem.nextSentenceAt = session.completed + MEM.SENTENCE_EVERY;
     const data = ensureMemoryData();
-    const nextTarget = MEM.chooseTargetSentence(data.sentences, memoryPracticedSet(), mem.lastSentenceId) || data.sentences[0];
+    if (!Array.isArray(mem.recentSentenceIds)) mem.recentSentenceIds = [];
+    mem.recentSentenceIds.push(rec.id);
+    while (mem.recentSentenceIds.length > MEM.RECENT_SENTENCE_WINDOW) mem.recentSentenceIds.shift();
+    const nextTarget = MEM.chooseTargetSentence(data.sentences, memoryPracticedFinals(), mem.recentSentenceIds, Math.random, memorySentenceUsage()) || data.sentences[0];
     mem.targetId = nextTarget.id;
     state.ui.feedback = null;
     state.ui.targetKey = null;
@@ -1603,6 +1715,13 @@
     session.errors += 1;
     session.wrongKeys[key] = (session.wrongKeys[key] || 0) + 1;
     sent.errors += 1;
+    // 句子中打错也计入该字韵母所在键位卡的错题本与权重（每个错键计一次）。
+    const unitCard = memoryData && session.current ? memoryData.byId[session.current.finalKey] || memoryData.byId[session.current.final] : null;
+    if (unitCard) {
+      state.memoryArchive = MEM.noteWrong(state.memoryArchive, unitCard.id, 'sentence', Date.now());
+      saveMemoryArchive();
+      if (Array.isArray(mem.wrongBookKeys) && mem.wrongBookKeys.indexOf(unitCard.id) < 0) mem.wrongBookKeys.push(unitCard.id);
+    }
     session.stepErrors[session.stepIndex] = true;
     session.unitHadError = true;
     setFlash(key, 'wrong');
@@ -1818,6 +1937,7 @@
     stopTick();
     clearFlashTimer();
     stopMemoryPreviewTimer();
+    stopMemoryAdvanceTimer();
     let elapsedMs = currentElapsedMs(session);
     if (session.stage === 'ready' || !session.started) elapsedMs = 0;
     if (session.timed && session.limitSec) elapsedMs = Math.min(elapsedMs, session.limitSec * 1000);
@@ -1896,7 +2016,8 @@
         sentencePartial: partial,
         reviewCount: mem.reviewCount,
         newCount: mem.newCount,
-        sentencesShown: mem.sentencesShown
+        sentencesShown: mem.sentencesShown,
+        wrongBookKeys: (mem.wrongBookKeys || []).slice()
       };
       state.memoryArchive = MEM.noteSession(state.memoryArchive, ts);
       saveMemoryArchive();
@@ -3204,7 +3325,7 @@
     bindEvents();
     renderAll();
     window.__HEJIAN__ = {
-      version: '1.3.1',
+      version: '1.4.0',
       getState: function () { return state; },
       startDrill: startDrill,
       startArticle: startArticleRequest,

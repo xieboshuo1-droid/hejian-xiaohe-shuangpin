@@ -8,3 +8,5 @@
 *.ico binary
 *.exe binary
 *.lnk binary
+# 发布产物按原始字节保存：仓库内单文件的 SHA-256 应与 Release 附件一致
+xiaohe-trainer.html -text
