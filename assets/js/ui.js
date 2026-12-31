@@ -115,12 +115,14 @@
       const keys = row.map((key) => {
         const finals = S.FINALS_BY_KEY[key] || [];
         const initials = S.INITIALS_BY_KEY[key] || [];
-        const badge = labelsMode === 'combined' ? mapInitialsForKeyboard(key).join('/') : '';
+        const badge = showLabels && labelsMode === 'combined' ? mapInitialsForKeyboard(key).join('/') : '';
         let mapHtml = '';
-        if (labelsMode === 'initial') {
-          mapHtml = initials.length ? initials.map((v) => '<span>' + esc(v) + '</span>').join('') : '';
-        } else {
-          mapHtml = finals.map((v) => '<span>' + esc(v) + '</span>').join('');
+        if (showLabels) {
+          if (labelsMode === 'initial') {
+            mapHtml = initials.length ? initials.map((v) => '<span>' + esc(v) + '</span>').join('') : '';
+          } else {
+            mapHtml = finals.map((v) => '<span>' + esc(v) + '</span>').join('');
+          }
         }
         const keyClasses = ['key'];
         if (opts.selectedKey === key) keyClasses.push('is-selected');
@@ -136,7 +138,7 @@
         const inner = '<span class="key__letter">' + key.toUpperCase() + '</span>' +
           (badge ? '<span class="key__badge">' + esc(badge) + '</span>' : '') +
           '<span class="key__mapping">' + mapHtml + '</span>';
-        const aria = keyAria(key, labelsMode);
+        const aria = showLabels ? keyAria(key, labelsMode) : ('键 ' + key.toUpperCase());
         const extra = opts.heatTitle ? ' title="' + esc(opts.heatTitle(key)) + '"' : '';
         if (opts.interactive === false) {
           return '<div class="' + keyClasses.join(' ') + '" role="img" aria-label="' + esc(aria) + '"' + style + extra + '>' + inner + '</div>';
@@ -184,7 +186,7 @@
     } else if (mode === 'final') {
       hint = '键帽上的小字是该键代表的韵母';
     } else if (mode === 'memory') {
-      hint = '键帽小字是韵母；记忆卡是 键位 ↔ 韵母，藏一半、答另一半';
+      hint = '记忆卡：新卡预览和句子显示键帽小字；作答与重看时隐藏，凭记忆作答';
     } else {
       hint = '键帽小字是韵母；右上角 zh / ch / sh 是特殊声母';
     }
@@ -268,7 +270,7 @@
       '<div class="page-head__main">' +
         '<div class="eyebrow"><span class="eyebrow__line"></span>小鹤双拼 · 每日一练</div>' +
         '<h1 class="hero-title">把双拼，练成<span class="hero-title__accent">肌肉记忆</span>。</h1>' +
-        '<p class="hero-sub">从韵母、声母、单字到记忆卡，一次只专注一个按键。新卡先看 3 秒，复习卡直接作答；答错进错题本，越错越常出现。第一次敲键自动开始计时，所有记录只保存在本机。</p>' +
+        '<p class="hero-sub">从韵母、声母、单字到记忆卡，一次只专注一个按键。新卡先看 3 秒，复习卡直接作答；答错先看正确答案 3 秒，再重打这张卡，错题按权重再出。第一次敲键自动开始计时，所有记录只保存在本机。</p>' +
       '</div>' +
       '<div class="page-head__aside">' + todayStamp() +
         '<button type="button" class="text-link" data-action="nav" data-view="keymap">查看完整键位图 ' + S.icon('arrow-right', { size: 14 }) + '</button>' +
@@ -336,11 +338,11 @@
       ? window.XHMemory.archiveSummary(state.memoryArchive, state.memoryDeckSize)
       : { cardsPracticed: 0, cardsDone: 0, latestAt: 0, hasData: false };
     return '<div class="setup-section">' +
-      '<div class="setup-label"><span>记忆规则</span><small>新卡 3 秒 · 复习直答 · 错题加权 · 到期成句</small></div>' +
+      '<div class="setup-label"><span>记忆规则</span><small>新卡 3 秒 · 复习直答 · 答错看 3 秒再重打 · 错题加权</small></div>' +
       '<div class="memory-brief">' +
-        '<div class="memory-brief__step"><span class="memory-brief__num">1</span><div><strong>新卡看 3 秒，复习直接打</strong><small>键位和全部韵母同显（例：K ↔ ing / uai）；复习卡不再 3 秒预看，直接出题</small></div></div>' +
-        '<div class="memory-brief__step"><span class="memory-brief__num">2</span><div><strong>藏一半，打另一半</strong><small>藏键位就按下对应的键；藏韵母就在输入框里打出该键的全部韵母，有两个就两个都打对</small></div></div>' +
-        '<div class="memory-brief__step"><span class="memory-brief__num">3</span><div><strong>错题本 + 权重</strong><small>答错记入错题本，练习和句子里错得越多权重越高、越容易被抽到；最近 3 张不重复</small></div></div>' +
+        '<div class="memory-brief__step"><span class="memory-brief__num">1</span><div><strong>新卡看 3 秒，复习直接打</strong><small>键位和全部韵母同显（例：K ↔ ing / uai）；复习卡不再 3 秒预看，直接出题。作答时键帽小字和答案提示都会隐藏</small></div></div>' +
+        '<div class="memory-brief__step"><span class="memory-brief__num">2</span><div><strong>藏一半，打另一半</strong><small>藏键位就按对应的键；藏韵母就在输入框里打出该键的全部韵母。双韵母自动识别：打完整第一个会自动锁定，不用打 /</small></div></div>' +
+        '<div class="memory-brief__step"><span class="memory-brief__num">3</span><div><strong>答错先看 3 秒，再重打这张</strong><small>答错立即记入错题本并显示正确答案 3 秒，随后回到同一张卡重打；答对才进下一张。错得越多权重越高，最近 3 张不重复</small></div></div>' +
         '<div class="memory-brief__step"><span class="memory-brief__num">4</span><div><strong>连成句</strong><small>每练 ' + (window.XHMemory ? window.XHMemory.SENTENCE_EVERY : 6) + ' 张，用练过的韵母弹出一句；' + (window.XHMemory ? window.XHMemory.SENTENCE_BANK.length : 0) + ' 句轮换，最近 4 句不重复</small></div></div>' +
       '</div>' +
       '<div class="memory-deck-line">' +
@@ -371,7 +373,7 @@
       '<div class="setup-footer">' +
         '<div class="hint-toggle"><button type="button" class="switch' + (state.settings.hints ? ' is-on' : '') + '" role="switch" aria-checked="' + (state.settings.hints ? 'true' : 'false') + '" aria-label="键位提示" data-action="toggle-setting" data-setting="hints"></button><span><strong>键位提示</strong><small>' + (state.settings.hints ? '显示键位图与编码提示；关掉可练盲打' : '已隐藏键位与编码，凭记忆作答') + '</small></span></div>' +
         '<div class="start-wrap">' +
-          '<div class="start-hint">' + (p.mode === 'memory' ? '新卡先记 3 秒 · 复习直接作答 · 第一键开始计时<br><kbd>Enter</kbd> 开始 · <kbd>Space</kbd> 结束本组' : '敲下第一个键开始计时<br><kbd>Enter</kbd> 也可以开始') + '</div>' +
+          '<div class="start-hint">' + (p.mode === 'memory' ? '新卡先记 3 秒 · 复习直接作答 · 答错看 3 秒再重打<br><kbd>Enter</kbd> 开始 · <kbd>Space</kbd> 结束本组' : '敲下第一个键开始计时<br><kbd>Enter</kbd> 也可以开始') + '</div>' +
           '<button type="button" class="btn btn--primary btn--large" data-action="start-session">' + (p.mode === 'memory' ? '开始记忆' : '开始练习') + S.icon('arrow-right', { size: 17 }) + '</button>' +
         '</div>' +
       '</div>' +
@@ -384,9 +386,9 @@
       const isMemory = state.practice.mode === 'memory';
       const guide = isMemory
         ? '<div class="daily-guide">' +
-            '<div class="daily-guide__item"><span class="daily-guide__num">1</span><div><strong>新卡 3 秒，复习直答</strong><span>新卡先看清键位和全部韵母（例：K ↔ ing / uai）；复习卡不再预看。</span></div></div>' +
-            '<div class="daily-guide__item"><span class="daily-guide__num">2</span><div><strong>藏一半，打另一半</strong><span>藏键位就按下对应的键；藏韵母就输入该键的全部韵母，有两个就两个都打对。</span></div></div>' +
-            '<div class="daily-guide__item"><span class="daily-guide__num">3</span><div><strong>错题本 + 权重</strong><span>答错记入错题本，之后按权重随机再出；最近 3 张不重复。</span></div></div>' +
+            '<div class="daily-guide__item"><span class="daily-guide__num">1</span><div><strong>新卡 3 秒，复习直答</strong><span>新卡先看清键位和全部韵母（例：K ↔ ing / uai）；复习卡不再预看；作答时键帽提示隐藏。</span></div></div>' +
+            '<div class="daily-guide__item"><span class="daily-guide__num">2</span><div><strong>藏一半，打另一半</strong><span>藏键位就按下对应的键；藏韵母就输入该键的全部韵母，打完整第一个自动锁定，不用打 /。</span></div></div>' +
+            '<div class="daily-guide__item"><span class="daily-guide__num">3</span><div><strong>答错看 3 秒，再重打这张</strong><span>答错先看正确答案 3 秒，然后回到同一张卡重打；答对才进下一张，错题按权重再出。</span></div></div>' +
           '</div>'
         : '<div class="daily-guide">' +
             '<div class="daily-guide__item"><span class="daily-guide__num">1</span><div><strong>看题</strong><span>屏幕给出一个韵母或声母。</span></div></div>' +
@@ -398,7 +400,7 @@
         guide +
         '<div class="daily-divider"></div>' +
         '<p class="daily-quote">先求准，再求快。<br>把每一次按键，都敲得清楚。<span class="daily-quote__source">鹤键 · 练习札记</span></p>' +
-        '<div class="daily-card__meta">' + (isMemory ? '答错记入错题本，不原地重来；按空格可主动结束本组。' : '按错时默认需要重按正确键；可在设置中改为自动跳过。') + '</div>' +
+        '<div class="daily-card__meta">' + (isMemory ? '答错先看 3 秒再重打这张卡；答对才进下一张；按空格可主动结束本组。' : '按错时默认需要重按正确键；可在设置中改为自动跳过。') + '</div>' +
       '</aside>';
     }
     const today = ST.getTodayStats(history);
@@ -476,6 +478,10 @@
         sub = (firstCard && firstCard.isReview) ? '复习直接作答 · 第一键开始计时' : '新卡先记 3 秒 · 第一键开始计时';
       } else if (sent) {
         sub = '句子 · 第 ' + Math.min(sent.index + 1, sent.totalUnits) + ' / ' + sent.totalUnits + ' 字 · 已答 ' + session.completed + ' 卡';
+      } else if (session.memory.phase === 'feedback') {
+        sub = '错题重看 · 3 秒后重打第 ' + (session.completed + 1) + ' 张';
+      } else if (session.memory.isRetry) {
+        sub = '已答 ' + session.completed + ' ' + meta.unit + ' · 重打第 ' + (session.completed + 1) + ' 张';
       } else {
         sub = '已答 ' + session.completed + ' ' + meta.unit + ' · 第 ' + (session.completed + 1) + ' 张';
       }
@@ -647,6 +653,15 @@
     return Math.max(0, mem.previewRemainingMs || 0);
   }
 
+  function memoryFeedbackLeft(session) {
+    const mem = session && session.memory;
+    if (!mem || mem.phase !== 'feedback') return 0;
+    if (mem.feedbackStartedAt && session.stage !== 'paused') {
+      return Math.max(0, mem.feedbackRemainingMs - (performance.now() - mem.feedbackStartedAt));
+    }
+    return Math.max(0, mem.feedbackRemainingMs || 0);
+  }
+
   function memorySentenceHtml(sentence) {
     const text = (sentence && sentence.text) || '';
     const units = (sentence && sentence.units) || [];
@@ -703,15 +718,22 @@
     if (mem.phase === 'feedback') {
       const fb = mem.feedbackAnswer || card;
       const fbLabel = fb.finalLabel || fb.final || finalLabel;
+      const totalMs = (window.XHMemory && window.XHMemory.RETRY_FEEDBACK_MS) || 3000;
+      const left = memoryFeedbackLeft(session);
+      const pct = Math.max(0, Math.min(100, (left / totalMs) * 100));
       return '<section class="prompt-card memory-card memory-card--feedback" data-watermark="错">' +
         '<div class="prompt-inner">' +
-          '<div class="prompt-top"><span class="prompt-kicker">已记入错题本</span><span class="prompt-index">第 ' + session.completed + ' 张 · 即将换下一张</span></div>' +
+          '<div class="prompt-top"><span class="prompt-kicker">已记入错题本 · 先看 3 秒</span><span class="prompt-index">第 ' + n + ' 张 · 3 秒后重打这张卡</span></div>' +
           '<div class="memory-display">' +
             '<div class="memory-part memory-part--key"><span class="memory-part__label">键位</span><strong>' + esc(fb.keyLabel || card.keyLabel) + '</strong></div>' +
             '<div class="memory-plus">↔</div>' +
             '<div class="memory-part memory-part--final' + ((fb.finals && fb.finals.length > 1) || multi ? ' is-multi' : '') + '"><span class="memory-part__label">韵母</span><strong>' + esc(fbLabel) + '</strong></div>' +
           '</div>' +
-          '<div class="memory-feedback-note"><strong>正确答案：' + esc((fb.keyLabel || card.keyLabel) + ' ↔ ' + fbLabel) + '</strong><span>这张卡已进错题本，之后按权重随机再出；最近 3 张内不会重复。</span></div>' +
+          '<div class="memory-countdown memory-countdown--feedback">' +
+            '<div class="memory-countdown__row"><span>记住正确答案</span><strong id="memoryFeedbackCountdown">' + (left / 1000).toFixed(1) + '</strong><span>秒后重打</span></div>' +
+            '<div class="memory-preview-track"><span id="memoryFeedbackFill" style="width:' + pct.toFixed(1) + '%"></span></div>' +
+          '</div>' +
+          '<div class="memory-feedback-note"><strong>正确答案：' + esc((fb.keyLabel || card.keyLabel) + ' ↔ ' + fbLabel) + '</strong><span>这张卡已进错题本（权重 +1）；先记住，3 秒后回到这张卡重打，答对才进下一张。</span></div>' +
         '</div>' +
       '</section>';
     }
@@ -730,37 +752,41 @@
             '<div class="memory-countdown__row"><span>记住它</span><strong id="memoryCountdown">' + (left / 1000).toFixed(1) + '</strong><span>秒</span></div>' +
             '<div class="memory-preview-track"><span id="memoryPreviewFill" style="width:' + pct.toFixed(1) + '%"></span></div>' +
           '</div>' +
-          '<div class="prompt-hint-row"><span class="prompt-instruction"><span class="prompt-instruction__dot"></span>稍后随机藏起一半；' + (multi ? '这个键有两个韵母，之后要两个都打对' : '留下键位就打韵母，留下韵母就按键位') + '</span></div>' +
+          '<div class="prompt-hint-row"><span class="prompt-instruction"><span class="prompt-instruction__dot"></span>稍后随机藏起一半，作答时键盘小字也会隐藏；' + (multi ? '这个键有两个韵母，之后要两个都打对，打完第一个自动锁定' : '留下键位就打韵母，留下韵母就按键位') + '</span></div>' +
         '</div>' +
       '</section>';
     }
     // 藏韵母：留下键位，在输入框里打出该键的全部韵母；藏键位：留下全部韵母，按对应的键。
+    // 作答时绝不显示藏起来的那一半（含提示、placeholder、键盘小字），否则就是直接把答案告诉用户。
     const finalHidden = card.hiddenRole === 'final';
     const shownRole = finalHidden ? 'key' : 'final';
     const shownText = finalHidden ? card.keyLabel : finalLabel;
     const askRole = finalHidden ? '韵母' : '键位';
     const instruction = finalHidden
-      ? (multi ? '留下键位 ' + esc(card.keyLabel) + '；依次输入它对应的全部韵母（' + esc(finals.join(' / ')) + '）' : '留下键位 ' + esc(card.keyLabel) + '；在输入框里打出它对应的韵母')
+      ? (multi ? '留下键位 ' + esc(card.keyLabel) + '；把该键的全部韵母依次打进输入框' : '留下键位 ' + esc(card.keyLabel) + '；在输入框里打出它对应的韵母')
       : '留下韵母 ' + esc(finalLabel) + '；按下它对应的键';
     const askSmall = finalHidden
-      ? (multi ? '这个键有 ' + finals.length + ' 个韵母，两个都要打对' : '在输入框里打出这个韵母')
+      ? (multi ? '这个键有 ' + finals.length + ' 个韵母，都要打对' : '在输入框里打出这个韵母')
       : (multi ? '按下这组韵母对应的键' : '按下这个韵母对应的键');
-    const examples = finals.map((f) => String(f).replace(/ü/g, 'v'));
-    const placeholder = multi ? '依次输入两个韵母，如 ' + examples.join('') : '在这里输入韵母';
+    const placeholder = multi ? '依次输入两个韵母，自动识别' : '在这里输入韵母';
     const inputHint = multi
-      ? '两个都要对，顺序不限：可连写（如 ' + examples.join('') + '）或用 / 分隔；空格仍结束本组；从第一个字母计时；打错记入错题本'
-      : '从第一个字母开始计时；打错会记入错题本；不区分大小写';
-    return '<section class="prompt-card memory-card memory-card--recall" data-watermark="忆">' +
+      ? '连续输入即可：打完第一个会自动锁定，不用打 /；空格仍结束本组；打错会进入错题本'
+      : '从第一个字母开始计时；打错会进入错题本；不区分大小写';
+    const lockedNow = Math.min(Math.max(0, Number(mem.lockedCount) || 0), Math.max(0, finals.length - 1));
+    const lockNoteText = '已自动锁定 ' + lockedNow + ' 个韵母 · 继续输入下一个';
+    const kicker = mem.isRetry ? '重打 · 刚才答错过' : (isReview ? '复习 · 直接作答' : '作答 · 新卡');
+    const indexNote = mem.isRetry ? ' · 重打刚才这张' : (isReview ? ' · 复习不预看' : '');
+    return '<section class="prompt-card memory-card memory-card--recall' + (mem.isRetry ? ' memory-card--retry' : '') + '" data-watermark="忆">' +
       '<div class="prompt-inner">' +
-        '<div class="prompt-top"><span class="prompt-kicker">' + (isReview ? '复习 · 直接作答' : '作答 · 新卡') + '</span><span class="prompt-index">第 ' + n + ' 张' + (isReview ? ' · 复习不预看' : '') + '</span></div>' +
+        '<div class="prompt-top"><span class="prompt-kicker">' + kicker + '</span><span class="prompt-index">第 ' + n + ' 张' + indexNote + '</span></div>' +
         '<div class="memory-recall">' +
           '<div class="memory-part memory-part--' + shownRole + (!finalHidden && multi ? ' is-multi' : '') + '"><span class="memory-part__label">' + (finalHidden ? '键位' : (multi ? '韵母（' + finals.length + ' 个）' : '韵母')) + '</span><strong>' + esc(shownText) + '</strong></div>' +
           '<div class="memory-ask"><span class="memory-ask__label">要打的</span><strong>' + askRole + '</strong><small>' + askSmall + '</small></div>' +
         '</div>' +
         (finalHidden
-          ? '<div class="memory-input-wrap"><div class="memory-input-box"><input id="memoryInput" class="memory-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="' + esc(placeholder) + '" aria-label="输入' + (multi ? '全部韵母' : '韵母') + '" value="' + esc(mem.spellingBuffer || '') + '"></div><small>' + esc(inputHint) + '</small></div>'
+          ? '<div class="memory-input-wrap"><div class="memory-input-box"><input id="memoryInput" class="memory-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="' + esc(placeholder) + '" aria-label="输入' + (multi ? '全部韵母' : '韵母') + '" value="' + esc(mem.spellingBuffer || '') + '"></div><small>' + esc(inputHint) + '</small>' + (multi ? '<div id="memoryLockNote" class="memory-lock-note"' + (lockedNow > 0 ? '' : ' hidden') + '>' + lockNoteText + '</div>' : '') + '</div>'
           : '') +
-        '<div class="prompt-hint-row"><span class="prompt-instruction"><span class="prompt-instruction__dot"></span>' + instruction + '</span>' + (!finalHidden && state.settings.fingerHint && card.key ? fingerHintHtml(card.key) : '') + '</div>' +
+        '<div class="prompt-hint-row"><span class="prompt-instruction"><span class="prompt-instruction__dot"></span>' + instruction + '</span></div>' +
         renderFeedback(state.ui.feedback) +
       '</div>' +
     '</section>';
@@ -791,7 +817,7 @@
 
   function renderSessionFoot(mode) {
     if (mode === 'memory') {
-      return '<div class="session-foot"><span><kbd>Esc</kbd> 暂停</span><span><kbd>Space</kbd> 结束本组</span><span>复习不预看 · 错题按权重再出 · 最近 3 张不重复</span></div>';
+      return '<div class="session-foot"><span><kbd>Esc</kbd> 暂停</span><span><kbd>Space</kbd> 结束本组</span><span>答错看 3 秒再重打 · 复习不预看 · 最近 3 张不重复</span></div>';
     }
     return '<div class="session-foot"><span><kbd>Esc</kbd> 暂停</span><span>' + (mode === 'article' ? '标点、空格与英文自动跳过' : '关闭键位提示可检验记忆') + '</span><span>第一键开始计时</span></div>';
   }
@@ -801,7 +827,10 @@
     const isChar = session.mode === 'char';
     const isMemory = session.mode === 'memory';
     const labelsMode = isChar || isMemory ? 'combined' : session.mode;
-    const showLabels = state.settings.hints;
+    const mem = session.memory || {};
+    // 记忆卡作答/重看时，键盘上的韵母小字会直接泄露答案，必须隐藏。
+    const memoryHideAnswer = isMemory && (mem.phase === 'recall' || mem.phase === 'feedback');
+    const showLabels = state.settings.hints && !memoryHideAnswer;
     const keyboard = renderKeyboard({
       labelsMode,
       modeClass: isChar ? 'char' : session.mode,
@@ -812,7 +841,6 @@
       fingers: false
     });
     const pauseHtml = session.stage === 'paused' ? renderPauseLayer(state, session) : '';
-    const mem = session.memory || {};
     const prompt = isMemory ? renderMemoryPrompt(state, session) : (isChar ? renderCharPrompt(state, session) : renderDrillPrompt(state, session));
     let keyboardTitle = showLabels ? '按物理键或点击键帽输入' : '键位已隐藏 · 按错会亮出正确键位';
     let keyboardPreview = state.ui.feedback && state.ui.feedback.type === 'error' ? (state.ui.feedback.action === 'skip' ? '已跳到下一题' : '看清高亮的键，再试一次') : (showLabels ? '找一找，再敲下' : '相信手指的记忆');
@@ -821,16 +849,16 @@
         keyboardTitle = '新卡先记住键位和全部韵母，3 秒后藏起一半';
         keyboardPreview = '记忆 3 秒';
       } else if (mem.phase === 'feedback') {
-        keyboardTitle = '看清正确答案；这张卡已进入错题本，稍后按权重再出';
-        keyboardPreview = '已记入错题本';
+        keyboardTitle = '先看正确答案 3 秒；随后回到同一张卡重打';
+        keyboardPreview = '已记入错题本 · 3 秒后重打';
       } else if (mem.phase === 'sentence') {
         keyboardTitle = showLabels ? '按物理键或点击键帽输入当前字的两键' : '键位已隐藏 · 按错会亮出当前键位';
         keyboardPreview = '把句子里的字敲成两键';
       } else if (mem.hiddenRole === 'final') {
-        keyboardTitle = '看着键位，把全部韵母打进输入框';
+        keyboardTitle = mem.isRetry ? '重打刚才这张卡：看着键位，把全部韵母打进输入框' : '看着键位，把全部韵母打进输入框';
         keyboardPreview = '输入韵母，不用按键盘上的键';
       } else {
-        keyboardTitle = '看着全部韵母，按下它们对应的键';
+        keyboardTitle = mem.isRetry ? '重打刚才这张卡：看着全部韵母，按下它们对应的键' : '看着全部韵母，按下它们对应的键';
         keyboardPreview = '按韵母对应的键';
       }
       if (state.ui.feedback && state.ui.feedback.type === 'error' && mem.phase !== 'feedback') keyboardPreview = '看清高亮的键，再试一次';
@@ -1599,7 +1627,7 @@
             '<div class="setting-danger-row"><div class="setting-danger-row__text"><strong>清空记忆卡存档</strong><p>删除记忆卡的卡片熟练度、错题本与权重、用时、首答正确率与句子记录；训练报告中的历史记录不受影响。</p></div><button type="button" class="btn btn--ghost btn--small" data-action="ask-clear-memory"' + (memSummary.hasData ? '' : ' disabled') + '>清空存档</button></div>' +
             '<div class="setting-danger-row"><div class="setting-danger-row__text"><strong>恢复默认设置</strong><p>只重置键位提示、指法提示、音效、答错方式与主题，不会删除练习记录。</p></div><button type="button" class="btn btn--ghost btn--small" data-action="reset-settings">恢复默认</button></div>' +
           '</section>' +
-          '<div class="about-box"><span class="seal">鹤</span><div><strong>鹤键 · 小鹤双拼练习</strong>版本 1.4.0 · 纯前端、离线可用。所有练习记录、文章、记忆卡存档与进度仅保存在本机（localStorage），不会上传。' + (state.storageOK === false ? '<br><span style="color:var(--danger)">当前浏览器禁用了本地存储，本次数据不会保存。</span>' : '') + '</div></div>' +
+          '<div class="about-box"><span class="seal">鹤</span><div><strong>鹤键 · 小鹤双拼练习</strong>版本 1.4.1 · 纯前端、离线可用。所有练习记录、文章、记忆卡存档与进度仅保存在本机（localStorage），不会上传。' + (state.storageOK === false ? '<br><span style="color:var(--danger)">当前浏览器禁用了本地存储，本次数据不会保存。</span>' : '') + '</div></div>' +
         '</div>' +
         '<div class="modal-foot">小提示：练习中按 <kbd class="inline-kbd">Esc</kbd> 可暂停；开始后敲下第一个字母键才会启动计时。</div>' +
       '</div>' +
@@ -1682,7 +1710,7 @@
     return '<div class="result-section memory-result-card">' +
       '<div class="result-section__head"><h3>本组卡片</h3><span>' + cards.length + ' 张 · 一次敲对 ' + firstTry + ' 张' + (wrongKeys.length ? ' · 错题本 +' + wrongKeys.length : '') + '</span></div>' +
       '<div class="memory-result-grid">' + chips + '</div>' +
-      '<p class="result-note">每张卡的时间从第一次输入起算（输入全部韵母或按键都算）；复习卡不预看，双韵母键需要两个都打对。答错会立即记入错题本（权重 +1），不原地重来，之后按权重随机再出；最近 3 张不重复。</p>' +
+      '<p class="result-note">每张卡的时间从第一次输入起算（输入全部韵母或按键都算）；复习卡不预看，双韵母键需要两个都打对，打完整第一个会自动锁定。答错会立即记入错题本（权重 +1），先看正确答案 3 秒，再回到同一张卡重打，答对才进下一张；最近 3 张不重复。</p>' +
     '</div>' +
     '<div class="result-section">' +
       '<div class="result-section__head"><h3>记忆句子</h3><span>' + sentences.length + ' 句完成' + (partial ? ' · 1 句进行中' : '') + '</span></div>' +

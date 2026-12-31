@@ -194,6 +194,23 @@ async function answerMemoryCard(page) {
   await page.waitForTimeout(180);
 }
 
+/** 答错反馈加速：把 3 秒正确答案等待压到 50ms，并等待回到同一张卡重打。 */
+async function accelerateMemoryFeedback(page) {
+  await page.evaluate(() => {
+    const s = window.__HEJIAN__.getState();
+    const m = s.session && s.session.memory;
+    if (m && m.phase === 'feedback') {
+      m.feedbackRemainingMs = 50;
+      m.feedbackStartedAt = performance.now();
+    }
+  });
+  await page.waitForFunction(() => {
+    const s = window.__HEJIAN__.getState();
+    return !s.session || !s.session.memory || s.session.memory.phase !== 'feedback';
+  }, null, { timeout: 6000 });
+  await page.waitForTimeout(110);
+}
+
 /** 把已练卡写进当前会话的存档（只影响本页内存，用于精确控制复习/双韵母/句子测试）。 */
 async function seedMemoryCards(page, except = []) {
   await page.evaluate((skip) => {
@@ -1336,8 +1353,11 @@ async function closeSettings(page) {
     assert.match(setup, /新卡看 3 秒，复习直接打/);
     assert.match(setup, /复习卡不再 3 秒预看/);
     assert.match(setup, /K ↔ ing \/ uai/);
-    assert.match(setup, /全部韵母，有两个就两个都打对/);
-    assert.match(setup, /错题本 \+ 权重/);
+    assert.match(setup, /作答时键帽小字和答案提示都会隐藏/);
+    assert.match(setup, /打完整第一个会自动锁定，不用打 \//);
+    assert.match(setup, /答错先看 3 秒，再重打这张/);
+    assert.match(setup, /错题本/);
+    assert.match(setup, /权重/);
     assert.match(setup, /最近 3 张不重复/);
     assert.match(setup, /53 句轮换/);
     assert.match(setup, /最近 4 句不重复/);
@@ -1372,7 +1392,7 @@ async function closeSettings(page) {
     return '26 key cards / 34 finals · 53 sentences · v1 cleared · new rules shown';
   });
 
-  await test('记忆卡：新卡 3 秒预览显示全部韵母；K 藏韵母时必须 ing + uai 两个都打对', async () => {
+  await test('记忆卡：新卡 3 秒预览显示全部韵母；作答隐藏答案；K 自动锁定并两个都打对', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const p = await newPage(ctx, { url: baseUrl + '/' });
     await p.waitForSelector('.hero-title');
@@ -1418,19 +1438,30 @@ async function closeSettings(page) {
     assert.equal(await p.locator('#memoryInput').count(), 1, '藏韵母时必须出现输入框');
     assert.equal(await p.evaluate(() => document.activeElement && document.activeElement.id), 'memoryInput');
     assert.equal(await p.locator('.memory-card--recall .memory-part strong').innerText(), 'K');
-    assert.match(await p.locator('.memory-card--recall').innerText(), /两个都要打对/);
-    assert.match(await p.locator('.memory-card--recall').innerText(), /留下键位 K；依次输入它对应的全部韵母（ing \/ uai）/);
+    const recallText = await p.locator('.memory-card--recall').innerText();
+    assert.match(recallText, /这个键有 2 个韵母，都要打对/);
+    assert.match(recallText, /留下键位 K；把该键的全部韵母依次打进输入框/);
+    // 作答时不能泄露藏起来的那一半（提示/placeholder/键盘小字）
+    assert.doesNotMatch(recallText, /ing \/ uai|inguai|uaiing/, '作答提示不能直接写出答案');
     const placeholder = await p.locator('#memoryInput').getAttribute('placeholder');
-    assert.match(placeholder, /inguai/);
-    // 只打一个韵母：不算对，仍停在本题
+    assert.match(placeholder, /依次输入两个韵母，自动识别/);
+    assert.doesNotMatch(placeholder, /ing|uai/, 'placeholder 不能包含答案');
+    assert.equal(await p.locator('.keyboard--nolabels').count(), 1, '作答时键盘应切换为无提示模式');
+    assert.equal(await p.locator('.keyboard .key__mapping span').count(), 0, '作答时键帽下不能显示韵母答案');
+    assert.equal(await p.locator('.keyboard .key__badge').count(), 0, '作答时键帽上不能显示声母提示');
+    assert.equal(await p.locator('.memory-lock-note').isHidden(), true);
+    // 只打第一个韵母：自动识别并锁定，但还不算完成
     await p.keyboard.type('ing');
     await p.waitForTimeout(160);
     st = await state(p);
     assert.equal(st.session.memory.phase, 'recall');
     assert.equal(st.session.completed, 0);
     assert.equal(st.session.errors, 0);
+    assert.equal(st.session.memory.lockedCount, 1, '打完整第一个韵母后应自动锁定');
     assert.equal(await p.locator('#memoryInput').inputValue(), 'ing');
-    // 补上第二个韵母：两个都打对才完成
+    assert.equal(await p.locator('#memoryLockNote').isHidden(), false);
+    assert.match(await p.locator('#memoryLockNote').innerText(), /已自动锁定 1 个韵母/);
+    // 接着打第二个韵母，不需要 /：两个都打对才完成
     await p.keyboard.type('uai');
     await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
     await p.waitForTimeout(200);
@@ -1448,7 +1479,7 @@ async function closeSettings(page) {
     assert.equal(Object.keys(st.memoryArchive.wrongBook).length, 0);
     await p.evaluate(() => { Math.random = window.__oldRandom; });
     await ctx.close();
-    return 'K ↔ ing / uai · preview 3s · ing→wait · inguai→done';
+    return 'K ↔ ing / uai · preview 3s · answer hidden · ing auto-locked · inguai→done';
   });
 
   await test('记忆卡：复习卡不再 3 秒预看，直接作答', async () => {
@@ -1469,6 +1500,10 @@ async function closeSettings(page) {
     assert.equal(await p.locator('.memory-card--preview').count(), 0);
     assert.match(await p.locator('.prompt-kicker').innerText(), /复习 · 直接作答/);
     assert.match(await p.locator('.prompt-index').innerText(), /复习不预看/);
+    // 复习直答同样不能泄露答案：键盘小字、指法提示都要隐藏
+    assert.equal(await p.locator('.keyboard--nolabels').count(), 1);
+    assert.equal(await p.locator('.keyboard .key__mapping span').count(), 0);
+    assert.equal(await p.locator('.finger-hint').count(), 0);
     await answerMemoryCard(p);
     await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
     await p.waitForTimeout(160);
@@ -1481,7 +1516,7 @@ async function closeSettings(page) {
     return 'review direct · no countdown · first-try in ' + rec.elapsedMs + 'ms';
   });
 
-  await test('记忆卡：答错立即进错题本，不原地重复；最近 3 张不重复；空格结算', async () => {
+  await test('记忆卡：答错先看 3 秒正确答案，再重打同一张卡；最近 3 张不重复；空格结算', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const p = await newPage(ctx, { url: baseUrl + '/' });
     await p.waitForSelector('.hero-title');
@@ -1502,36 +1537,64 @@ async function closeSettings(page) {
       await p.keyboard.press('Shift+' + wrongKey.toUpperCase());
     }
     await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'feedback', null, { timeout: 5000 });
-    await p.waitForTimeout(120);
+    await p.waitForTimeout(180);
     st = await state(p);
     assert.equal(st.session.memory.phase, 'feedback');
     assert.equal(st.session.memory.card.id, wrongId);
-    assert.equal(st.session.completed, 1, '答错也计一次作答');
+    assert.equal(st.session.completed, 0, '答错不直接算完成，要重打正确才计一张');
     assert.equal(st.session.correctUnits, 0);
-    assert.equal(st.session.memory.cardRecords.length, 1);
-    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
-    assert.equal(st.session.memory.cardRecords[0].wrong, true);
-    assert.ok(st.session.memory.cardRecords[0].errors >= 1);
+    assert.equal(st.session.memory.cardRecords.length, 0);
+    assert.equal(st.session.memory.cardAttempts >= 1, true);
     assert.equal(st.memoryArchive.wrongBook[wrongId].count, 1);
     assert.equal(st.memoryArchive.wrongBook[wrongId].cardCount, 1);
     assert.equal(st.session.memory.wrongBookKeys.includes(wrongId), true);
     assert.ok(st.session.memory.recentCardIds.includes(wrongId));
+    assert.equal(st.session.memory.isRetry, true);
+    assert.equal(st.session.locked, true, '3 秒答案展示期间锁定输入');
     const feedbackText = await p.locator('.memory-card--feedback').innerText();
     assert.match(feedbackText, /已记入错题本/);
     assert.match(feedbackText, /正确答案/);
-    assert.match(feedbackText, /这张卡已进错题本，之后按权重随机再出；最近 3 张内不会重复/);
-    assert.equal(await p.locator('#memoryInput').count(), 0, '答错后不应停在原卡等待重答');
-    assert.equal(await p.locator('.memory-card--feedback [id="memoryCountdown"]').count(), 0);
-    // 等反馈结束，自动换下一张；不能让刚错的卡立刻回来
-    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall' && window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
-    await p.waitForTimeout(120);
+    assert.match(feedbackText, /3 秒后回到这张卡重打/);
+    assert.match(feedbackText, /答对才进下一张/);
+    assert.equal(await p.locator('#memoryFeedbackCountdown').count(), 1);
+    assert.equal(await p.locator('#memoryInput').count(), 0, '反馈阶段不应出现输入框/下一张');
+    assert.equal(await p.locator('.keyboard--nolabels').count(), 1, '重看答案时键盘提示仍应隐藏');
+    // 真实等待约 3 秒：期间不能换下一张
+    const tFeedback = Date.now();
+    await p.waitForFunction(() => {
+      const m = window.__HEJIAN__.getState().session?.memory;
+      return m && m.phase === 'recall' && m.isRetry === true;
+    }, null, { timeout: 8000 });
+    const waited = Date.now() - tFeedback;
+    assert.ok(waited > 2200 && waited < 6000, '答错后应看约 3 秒正确答案再重打，实际 ' + waited + 'ms');
+    await p.waitForTimeout(160);
     st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.memory.isRetry, true);
+    assert.equal(st.session.memory.card.id, wrongId, '重打必须是同一张卡');
+    assert.equal(st.session.memory.card.hiddenRole, hidden, '重打保持同一隐藏方向');
+    assert.equal(st.session.completed, 0);
+    assert.equal(st.session.memory.cardRecords.length, 0);
+    assert.equal(await p.locator('#memoryFeedbackCountdown').count(), 0);
+    assert.equal(await p.locator('.memory-card--recall .prompt-kicker').innerText(), '重打 · 刚才答错过');
+    assert.equal(await p.locator('.keyboard--nolabels').count(), 1, '重打时仍不显示键盘答案');
+    // 重打正确才记录这张卡；首答仍是错
+    await answerMemoryCard(p);
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
+    await p.waitForTimeout(180);
+    st = await state(p);
+    assert.equal(st.session.completed, 1);
+    assert.equal(st.session.correctUnits, 0, '重打正确不能算首答正确');
+    assert.equal(st.session.memory.cardRecords.length, 1);
+    assert.equal(st.session.memory.cardRecords[0].id, wrongId);
+    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.session.memory.cardRecords[0].wrong, true);
+    assert.ok(st.session.memory.cardRecords[0].errors >= 1);
+    assert.equal(st.memoryArchive.cards[wrongId].done, 2, '种子 1 次 + 本次重打完成 1 次');
+    // 之后连续 5 张：最近 3 张不重复；错题卡可以按权重再回来
     const ids = [wrongId];
     const recentWindow = [wrongId];
-    let nextId = st.session.memory.card.id;
-    assert.notEqual(nextId, wrongId, '答错后不允许立即重复同一张卡');
-    assert.equal(st.session.memory.phase, 'recall');
-    assert.equal(st.session.memory.card.isReview, true, '答错过的卡留待复习，直接作答');
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall', null, { timeout: 5000 });
     for (let i = 0; i < 5; i += 1) {
       st = await state(p);
       assert.equal(st.session.memory.phase, 'recall');
@@ -1565,24 +1628,23 @@ async function closeSettings(page) {
     assert.ok(st.result.memory.wrongBookKeys.includes(wrongId));
     assert.equal(st.result.memory.cardRecords[0].firstTry, false);
     assert.equal(st.result.memory.cardRecords[0].wrong, true);
-    // 错题卡之后可能按权重回来并被答对，因此只要求首答失败记录存在，不要求它永远不再出现。
     assert.ok(st.result.memory.cardRecords.some((r) => r.id === wrongId && r.firstTry === false && r.wrong === true));
-    assert.ok(st.result.memory.cardRecords.some((r) => r.id === wrongId), '错题卡应留在本组记录中');
     assert.equal(st.history.length, 1);
     assert.equal(st.history[0].memory.ruleVersion, 2);
     assert.equal(st.history[0].memory.cardCount, 6);
     const resultText = await p.locator('.modal--result').innerText();
     assert.match(resultText, /错题本/);
-    assert.match(resultText, /不原地重来/);
+    assert.match(resultText, /先看正确答案 3 秒/);
+    assert.match(resultText, /再回到同一张卡重打/);
     assert.match(resultText, /最近 3 张不重复/);
     assert.equal(await p.locator('.memory-result-grid .memory-result-chip').count(), 6);
     const chipTexts = await p.locator('.memory-result-chip').allInnerTexts();
     assert.ok(chipTexts.some((t) => /已入错题本/.test(t)));
     await ctx.close();
-    return 'wrong→wrong book · no immediate repeat · 6 cards no 3-window repeats · saved';
+    return 'wrong→3s answer→same-card retry→done · 6 cards no 3-window repeats · saved';
   });
 
-  await test('记忆卡：双韵母输错/漏一个也进错题本；错题本卡片稍后复习直接作答', async () => {
+  await test('记忆卡：双韵母输错/漏一个也进错题本；看完 3 秒重打同一张 K 并自动锁定', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const p = await newPage(ctx, { url: baseUrl + '/' });
     await p.waitForSelector('.hero-title');
@@ -1595,28 +1657,60 @@ async function closeSettings(page) {
     let st = await state(p);
     assert.equal(st.session.memory.card.id, 'k');
     assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.memory.card.hiddenRole, 'final');
     await p.keyboard.type('ing');
     await p.waitForTimeout(120);
+    assert.equal((await state(p)).session.memory.lockedCount, 1);
     await p.keyboard.type('x'); // 两个韵母没打全，还混入错误字母
     await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'feedback', null, { timeout: 5000 });
-    await p.waitForTimeout(120);
+    await p.waitForTimeout(140);
     st = await state(p);
-    assert.equal(st.session.completed, 1);
-    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.session.completed, 0, '答错后先重打，不直接完成');
+    assert.equal(st.session.memory.cardRecords.length, 0);
     assert.equal(st.memoryArchive.wrongBook.k.count, 1);
     assert.equal(st.memoryArchive.wrongBook.k.cardCount, 1);
     assert.equal(st.session.memory.recentCardIds.includes('k'), true);
     const feedback = await p.locator('.memory-card--feedback').innerText();
     assert.match(feedback, /K ↔ ing \/ uai/);
-    // 下一张必须是别的卡，不能立刻重来 K
+    assert.match(feedback, /3 秒后回到这张卡重打/);
+    await accelerateMemoryFeedback(p);
+    st = await state(p);
+    assert.equal(st.session.memory.phase, 'recall');
+    assert.equal(st.session.memory.card.id, 'k', '重打必须仍是 K');
+    assert.equal(st.session.memory.isRetry, true);
+    assert.equal(st.session.memory.hiddenRole, 'final');
+    assert.equal(st.session.memory.lockedCount, 0);
+    assert.equal(await p.locator('#memoryInput').count(), 1);
+    assert.equal(await p.locator('.keyboard--nolabels').count(), 1);
+    const recallText = await p.locator('.memory-card--recall').innerText();
+    assert.doesNotMatch(recallText, /ing \/ uai|inguai/, '重打时不能显示答案');
+    // 重打 K：连续输入 ing + uai，自动锁定，无需 /；答对才完成
+    await p.keyboard.type('ing');
+    await p.waitForTimeout(140);
+    st = await state(p);
+    assert.equal(st.session.memory.lockedCount, 1);
+    assert.equal(await p.locator('#memoryLockNote').isHidden(), false);
+    await p.keyboard.type('uai');
+    await p.waitForFunction(() => window.__HEJIAN__.getState().session?.completed === 1, null, { timeout: 5000 });
+    await p.waitForTimeout(180);
+    st = await state(p);
+    assert.equal(st.session.completed, 1);
+    assert.equal(st.session.memory.cardRecords[0].id, 'k');
+    assert.equal(st.session.memory.cardRecords[0].firstTry, false);
+    assert.equal(st.session.memory.cardRecords[0].errors, 1);
+    assert.equal(st.memoryArchive.cards.k.done, 1);
+    assert.equal(st.memoryArchive.cards.k.firstTry, 0);
+    assert.equal(st.memoryArchive.wrongBook.k.count, 1, '重打正确不应再增加错题');
+    // 下一张必须是别的卡；错题卡留待之后按权重再出
     await p.waitForFunction(() => window.__HEJIAN__.getState().session?.memory?.phase === 'recall', null, { timeout: 5000 });
-    await p.waitForTimeout(120);
+    await p.waitForTimeout(140);
     st = await state(p);
     assert.notEqual(st.session.memory.card.id, 'k');
     assert.equal(st.session.memory.card.isReview, true);
+    assert.equal(st.session.memory.phase, 'recall');
     await p.evaluate(() => { Math.random = window.__oldRandom; });
     await ctx.close();
-    return 'K ing+x → wrong book · next card not K · review direct';
+    return 'K ing+x → 3s answer → same K retry ing+uai → done; next card not K';
   });
 
   await test('记忆卡：句子库会轮换，最近 4 句不重复；句子中打错也增加对应键位权重', async () => {

@@ -9,7 +9,7 @@
   const TARGET_BIAS = 0.65;      // 选新卡时优先当前目标句所缺键位的概率
   const RECENT_CARD_WINDOW = 3;  // 最近 3 张记忆卡不重复
   const RECENT_SENTENCE_WINDOW = 4; // 最近 4 句不重复（避免句子来回重复）
-  const WRONG_FEEDBACK_MS = 1000;   // 答错后展示正确答案 / 错题本提示的时间，然后换下一张
+  const RETRY_FEEDBACK_MS = 3000;   // 答错后先看正确答案 3 秒，再回到同一张卡重打（不直接跳下一张）
   const ARCHIVE_VERSION = 2;     // v2：键位 ↔ 韵母；兼容合并旧的 34 张韵母卡记录
   /* 输入韵母时接受常见替代写法（ü 可打 v / u）。 */
   const SPELLING_FORMS = {
@@ -316,29 +316,47 @@
    * 校验多韵母输入（单韵母是它的特例）：
    * - 大小写不敏感；ü 可打 v / u；可作为整体或按顺序连写，分隔符 `,` `/` `、` 会被忽略；
    * - 顺序不限：ing uai / uai ing / inguai 都算对；
+   * - 双韵母**自动识别、自动锁定**：打完整第一个韵母后 lockedCount 变 1，
+   *   继续输入第二个即可，不需要打 `/`（分隔符仍兼容）；
    * - complete 表示全部韵母都已打对；prefix 表示还能继续打；
-   * - 输入框中的空格仍保留给“空格结束本组”，所以双韵母请连写或用 `/` `,` 分隔。
+   * - 输入框中的空格仍保留给“空格结束本组”，所以双韵母请连写（或用 `/` `,` 分隔）。
    */
   function matchFinals(finals, buffer) {
     const list = (Array.isArray(finals) ? finals : [finals]).map((f) => String(f || ''));
+    const total = list.length;
     const raw = String(buffer || '').toLowerCase().replace(/[\s,，、/／·・]+/g, '');
-    if (!raw) return { complete: false, prefix: false, buffer: '' };
+    if (!raw) return { complete: false, prefix: false, buffer: '', lockedCount: 0 };
     const forms = list.map((f) => spellingForms(f));
-    if (!forms.length || forms.some((f) => !f.length)) return { complete: false, prefix: false, buffer: raw };
+    if (!forms.length || forms.some((f) => !f.length)) return { complete: false, prefix: false, buffer: raw, lockedCount: 0 };
     const orders = permutations(forms.map((_, i) => i));
     let complete = false;
     let prefix = false;
+    let lockedCount = 0;
     for (const order of orders) {
       const combos = cartesian(order.map((i) => forms[i]));
       for (const combo of combos) {
         const joined = combo.join('');
-        if (raw === joined) complete = true;
-        if (joined.indexOf(raw) === 0) prefix = true;
+        if (raw === joined) {
+          complete = true;
+          prefix = true;
+          lockedCount = total;
+        } else if (joined.indexOf(raw) === 0) {
+          prefix = true;
+          // 自动锁定已经完整打出的前几个韵母；剩下的字符是下一个韵母的前缀。
+          let consumed = 0;
+          let count = 0;
+          for (let k = 0; k < combo.length; k += 1) {
+            consumed += combo[k].length;
+            if (raw.length >= consumed) count += 1;
+            else break;
+          }
+          if (count > lockedCount) lockedCount = count;
+        }
         if (complete && prefix) break;
       }
       if (complete && prefix) break;
     }
-    return { complete, prefix, buffer: raw };
+    return { complete, prefix, buffer: raw, lockedCount: complete ? total : Math.min(lockedCount, Math.max(0, total - 1)) };
   }
 
   /** 单韵母匹配的兼容入口（旧测试/调用使用）。 */
@@ -871,7 +889,7 @@
     TARGET_BIAS,
     RECENT_CARD_WINDOW,
     RECENT_SENTENCE_WINDOW,
-    WRONG_FEEDBACK_MS,
+    RETRY_FEEDBACK_MS,
     SENTENCE_BANK,
     buildData,
     sentenceReady,

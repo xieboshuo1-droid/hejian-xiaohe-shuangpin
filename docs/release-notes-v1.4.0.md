@@ -1,5 +1,6 @@
 # 鹤键 · 小鹤双拼练习 v1.4.0
 
+> **注：v1.4.1 已调整“答错流程/作答提示/双韵母输入”，当前规则以 [v1.4.1 更新说明](release-notes-v1.4.1.md) 为准。**  
 > 发布日期：2026-12-31（Asia/Shanghai）  
 > 上一版本：[v1.3.1](release-notes-v1.3.1.md)（取消字数上限 + 自动存档）  
 > 完整源码：[GitHub 仓库](https://github.com/xieboshuo1-droid/hejian-xiaohe-shuangpin)

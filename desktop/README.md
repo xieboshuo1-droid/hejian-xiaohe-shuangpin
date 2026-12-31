@@ -2,7 +2,7 @@
 
 这个目录把根目录的单文件应用 `xiaohe-trainer.html` 包成一个 Windows 便携 EXE。
 
-> **当前状态**：v1.4.0 的 EXE 通过 GitHub Releases 分发（`Hejian-Xiaohe-Shuangpin-1.4.0-portable.exe`；本地交付时也放在根目录/桌面，不提交进 Git）。在已关闭 Smart App Control 的 Windows 11 上实际运行验证通过（`--smoke-test`、真实窗口、**记忆卡 26 键位卡/双韵母/错题本/权重**、**130 万字 / 123 章整本小说导入与自动存档**、章节阅读/下一章、重启持久化）。其他开启 SAC 的电脑仍会拦截未签名 EXE，可用仓库里的 `启动练习-应用窗口.vbs`（Edge 应用窗口）作为 SAC 兼容备用。完整证据与操作说明见 [../docs/desktop-build.md](../docs/desktop-build.md)。
+> **当前状态**：v1.4.1 的 EXE 通过 GitHub Releases 分发（`Hejian-Xiaohe-Shuangpin-1.4.1-portable.exe`；本地交付时也放在根目录/桌面，不提交进 Git）。在已关闭 Smart App Control 的 Windows 11 上实际运行验证通过（`--smoke-test`、真实窗口、**记忆卡作答隐藏答案/双韵母自动锁定/答错看 3 秒再重打/错题本/权重**、**130 万字 / 123 章整本小说导入与自动存档**、章节阅读/下一章、重启持久化）。其他开启 SAC 的电脑仍会拦截未签名 EXE，可用仓库里的 `启动练习-应用窗口.vbs`（Edge 应用窗口）作为 SAC 兼容备用。完整证据与操作说明见 [../docs/desktop-build.md](../docs/desktop-build.md)。
 
 ## 构建
 
@@ -18,7 +18,7 @@ pnpm install
 pnpm run build
 ```
 
-输出：`desktop/release/Hejian-Xiaohe-Shuangpin-1.4.0-portable.exe`（便携版，双击直接运行，无需安装；未签名）。
+输出：`desktop/release/Hejian-Xiaohe-Shuangpin-1.4.1-portable.exe`（便携版，双击直接运行，无需安装；未签名）。
 
 构建环境提示（`pnpm` 不在 PATH 或下载慢时）：
 
@@ -63,7 +63,7 @@ pnpm run smoke
 4. 检查 `鱼 → yu`、`女 → nv` 等规范编码与 `localStorage` 落盘；
 5. 写报告到 `HEJIAN_SMOKE_OUTPUT`，可选截图到 `HEJIAN_SMOKE_SHOT`；成功退出码 0。
 
-> 本机（SAC 关闭后）已实际执行并通过：根目录便携 EXE v1.4.0 `ok=true`、`packaged=true`、Electron 45.8.3 / Chrome 156、`app=1.4.0`；开发运行同样通过。另通过 CDP 在隔离用户数据中实测记忆卡 v1.4（K 双韵母、B 错题本、不原地重来、空格结算、重开报告保留错题本/权重）；并保留 v1.3.1 的 **130 万字 / 123 章整本小说**导入（732 ms）、自动存档、第 3 章整章阅读、读 1 字后关闭重开恢复正文/章节/进度记录。详见根目录 `docs/desktop-build.md` 第 2.2 节。
+> 本机（SAC 关闭后）已实际执行并通过：根目录便携 EXE v1.4.1 `ok=true`、`packaged=true`、Electron 45.8.3 / Chrome 156、`app=1.4.1`；开发运行同样通过。另通过 CDP 在隔离用户数据中实测记忆卡 v1.4.1（K 隐藏答案/自动锁定、B 答错 3 秒反馈后同卡重打、错题本、空格结算、重开报告保留错题本/权重）；并保留 v1.3.1 的 **130 万字 / 123 章整本小说**导入（732 ms）、自动存档、第 3 章整章阅读、读 1 字后关闭重开恢复正文/章节/进度记录。详见根目录 `docs/desktop-build.md` 第 2.2 节。
 
 ## 桌面壳说明
 

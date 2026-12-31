@@ -56,7 +56,7 @@
     flash: null,
     advance: null,
     memoryPreview: null,
-    memoryAdvance: null
+    memoryFeedback: null
   };
 
   let audioCtx = null;
@@ -533,10 +533,10 @@
     return out;
   }
 
-  function stopMemoryAdvanceTimer() {
-    if (timers.memoryAdvance) {
-      window.clearTimeout(timers.memoryAdvance);
-      timers.memoryAdvance = null;
+  function stopMemoryFeedbackTimer() {
+    if (timers.memoryFeedback) {
+      window.clearInterval(timers.memoryFeedback);
+      timers.memoryFeedback = null;
     }
   }
 
@@ -545,7 +545,7 @@
     clearAdvanceTimer();
     clearFlashTimer();
     stopMemoryPreviewTimer();
-    stopMemoryAdvanceTimer();
+    stopMemoryFeedbackTimer();
     state.session = null;
     state.result = null;
     state.ui.feedback = null;
@@ -1197,6 +1197,93 @@
     }, 50);
   }
 
+  function memoryFeedbackRemaining(session) {
+    const mem = session && session.memory;
+    if (!mem) return 0;
+    if (mem.phase === 'feedback' && mem.feedbackStartedAt && session.stage !== 'paused') {
+      return Math.max(0, mem.feedbackRemainingMs - (performance.now() - mem.feedbackStartedAt));
+    }
+    return Math.max(0, mem.feedbackRemainingMs || 0);
+  }
+
+  function updateMemoryFeedbackDom(remaining) {
+    const countdown = qs('memoryFeedbackCountdown');
+    const fill = qs('memoryFeedbackFill');
+    if (countdown) countdown.textContent = (Math.max(0, remaining) / 1000).toFixed(1);
+    if (fill) fill.style.width = Math.max(0, Math.min(100, (remaining / MEM.RETRY_FEEDBACK_MS) * 100)).toFixed(1) + '%';
+  }
+
+  /** 双韵母输入时，第一个韵母打完整后自动锁定，并在输入框下方显示进度提示。 */
+  function updateMemoryLockDom(mem) {
+    const el = qs('memoryLockNote');
+    if (!el || !mem || !mem.card) return;
+    const total = Array.isArray(mem.card.finals) ? mem.card.finals.length : 1;
+    const locked = Math.min(Math.max(0, Number(mem.lockedCount) || 0), Math.max(0, total - 1));
+    if (total > 1 && mem.phase === 'recall' && locked > 0) {
+      el.hidden = false;
+      el.textContent = '已自动锁定 ' + locked + ' 个韵母 · 继续输入下一个';
+    } else {
+      el.hidden = true;
+    }
+  }
+
+  /**
+   * 答错后：正确答案停留 3 秒 → 自动回到同一张卡、同一隐藏方向重打。
+   * 重打期间再次答错会再次记错题本并重新看 3 秒；答对才记录本张并进入下一张。
+   */
+  function startMemoryFeedbackTimer(session) {
+    stopMemoryFeedbackTimer();
+    if (!session || !session.memory || session.memory.phase !== 'feedback') return;
+    if (!session.memory.feedbackStartedAt) session.memory.feedbackStartedAt = performance.now();
+    timers.memoryFeedback = window.setInterval(function () {
+      const current = state.session;
+      if (!current || current !== session || !current.memory || current.memory.phase !== 'feedback' || current.stage === 'paused' || current.stage === 'ended') {
+        stopMemoryFeedbackTimer();
+        return;
+      }
+      const mem = current.memory;
+      const remaining = Math.max(0, mem.feedbackRemainingMs - (performance.now() - mem.feedbackStartedAt));
+      updateMemoryFeedbackDom(remaining);
+      if (remaining <= 0) {
+        stopMemoryFeedbackTimer();
+        mem.feedbackRemainingMs = 0;
+        mem.feedbackStartedAt = null;
+        if (current.stage === 'ended') return;
+        if (current.timed && currentElapsedMs(current) / 1000 >= current.limitSec) {
+          finishSession('time');
+          return;
+        }
+        retryMemoryCard(current);
+      }
+    }, 50);
+  }
+
+  /** 3 秒正确答案结束：回到同一张卡重打（不换题、不重新抽藏半）。 */
+  function retryMemoryCard(session) {
+    if (state.session !== session || session.stage === 'ended' || !session.memory) return;
+    const mem = session.memory;
+    const card = mem.card;
+    if (!card || mem.phase !== 'feedback') return;
+    stopMemoryFeedbackTimer();
+    stopMemoryPreviewTimer();
+    mem.feedbackRemainingMs = 0;
+    mem.feedbackStartedAt = null;
+    mem.feedbackAnswer = null;
+    mem.phase = 'recall';
+    mem.isRetry = true;
+    mem.retryNote = true;
+    mem.spellingBuffer = '';
+    mem.lockedCount = 0;
+    mem.inputMode = mem.hiddenRole === 'final' ? 'text' : 'key';
+    state.ui.feedback = null;
+    state.ui.targetKey = null;
+    state.ui.flashKey = null;
+    state.ui.flashType = null;
+    clearFlashTimer();
+    session.locked = false;
+    renderAll();
+  }
+
   function beginMemoryCard(session, card, isReview) {
     const mem = session.memory;
     // 新卡：先看键位与全部韵母 3 秒；复习卡：不预看，直接作答。
@@ -1227,7 +1314,11 @@
     mem.previewRemainingMs = review ? 0 : MEM.PREVIEW_MS;
     mem.previewStartedAt = review ? null : performance.now();
     mem.retryNote = false;
+    mem.isRetry = false;
     mem.feedbackAnswer = null;
+    mem.feedbackRemainingMs = 0;
+    mem.feedbackStartedAt = null;
+    mem.lockedCount = 0;
     mem.cardFirstKeyElapsed = null;
     mem.cardErrors = 0;
     mem.cardAttempts = 0;
@@ -1262,7 +1353,7 @@
     state.ui.flashKey = null;
     state.ui.flashType = null;
     stopMemoryPreviewTimer();
-    stopMemoryAdvanceTimer();
+    stopMemoryFeedbackTimer();
     renderAll();
     if (!review) startMemoryPreviewTimer(session);
   }
@@ -1321,7 +1412,7 @@
     const timed = state.practice.timeMode === 'timed';
     const session = baseSession('memory', {
       timed,
-      scopeLabel: '新卡预看 3 秒 · 复习直接作答 · ' + data.deck.length + ' 张键位卡 / 34 韵母',
+      scopeLabel: '新卡预看 3 秒 · 复习直接作答 · 答错看 3 秒再重打 · ' + data.deck.length + ' 张键位卡 / 34 韵母',
       title: '记忆卡'
     });
     const target = MEM.chooseTargetSentence(data.sentences, memoryPracticedFinals(), [], Math.random, memorySentenceUsage()) || data.sentences[0];
@@ -1337,7 +1428,11 @@
       previewRemainingMs: MEM.PREVIEW_MS,
       previewStartedAt: null,
       retryNote: false,
+      isRetry: false,
       feedbackAnswer: null,
+      feedbackRemainingMs: 0,
+      feedbackStartedAt: null,
+      lockedCount: 0,
       cardFirstKeyElapsed: null,
       cardErrors: 0,
       cardAttempts: 0,
@@ -1371,7 +1466,7 @@
     clearAdvanceTimer();
     clearFlashTimer();
     stopMemoryPreviewTimer();
-    stopMemoryAdvanceTimer();
+    stopMemoryFeedbackTimer();
     const choice = MEM.pickNextCard({
       deck: data.deck,
       target,
@@ -1401,7 +1496,7 @@
     beginMemoryCard(session, choice.card, !!choice.isReview);
   }
 
-  /** 记录一次卡片作答（对/错都计一次），写入存档并返回记录。 */
+  /** 记录一张完成的卡片（答错后重打正确也只记一次），写入存档并返回记录。 */
   function recordMemoryCardOutcome(session, firstTry) {
     const mem = session.memory;
     const card = mem && mem.card;
@@ -1444,13 +1539,17 @@
     saveMemoryArchive();
     mem.cardRecords.push(rec);
     stopMemoryPreviewTimer();
+    stopMemoryFeedbackTimer();
     state.ui.feedback = null;
     state.ui.targetKey = null;
     return rec;
   }
 
   function completeMemoryCard(session) {
-    const rec = recordMemoryCardOutcome(session, true);
+    const mem = session.memory;
+    // 只要这一张卡期间打错过（哪怕已经重打一次），就不算“首答正确”。
+    const firstTry = !mem || (mem.cardErrors || 0) === 0;
+    const rec = recordMemoryCardOutcome(session, firstTry);
     if (!rec) return;
     if (!session.timed && session.completed >= session.countTarget) {
       finishSession('count');
@@ -1464,17 +1563,18 @@
   }
 
   /**
-   * 答错：记入错题本（持久化、权重 +1），这一次卡片也计入已练；
-   * 不原地重来——展示正确答案约 1 秒后换下一张，最近 3 张内不会重复。
+   * 答错：立即记入错题本（持久化、权重 +1），展示正确答案 3 秒，
+   * 然后回到同一张卡重打；答对才记录本张并进入下一张。
    */
   function wrongMemoryCard(session, key) {
     const mem = session.memory;
     const card = mem && mem.card;
-    if (!card) return;
+    if (!card || mem.phase !== 'recall') return;
     session.errors += 1;
     if (key) session.wrongKeys[key] = (session.wrongKeys[key] || 0) + 1;
     mem.cardErrors += 1;
     mem.spellingBuffer = '';
+    mem.lockedCount = 0;
     if (key) setFlash(key, 'wrong');
     playSound('wrong');
     if (session.stepErrors) session.stepErrors[0] = true;
@@ -1493,26 +1593,16 @@
       askRole: card.hiddenRole === 'final' ? 'final' : 'key'
     };
     mem.phase = 'feedback';
-    recordMemoryCardOutcome(session, false);
-    state.ui.feedback = { type: 'error', kind: 'memory', text: '已记入错题本 · ' + card.keyLabel + ' ↔ ' + card.finalLabel + '；稍后按权重再练。' };
+    mem.isRetry = true;
+    mem.feedbackRemainingMs = MEM.RETRY_FEEDBACK_MS;
+    mem.feedbackStartedAt = performance.now();
+    state.ui.feedback = { type: 'error', kind: 'memory', text: '已记入错题本 · 先看清正确答案，3 秒后重打这张卡。' };
     state.ui.targetKey = null;
     session.locked = true;
+    stopMemoryPreviewTimer();
+    stopMemoryFeedbackTimer();
     renderAll();
-    timers.memoryAdvance = window.setTimeout(function () {
-      timers.memoryAdvance = null;
-      if (state.session !== session || session.stage === 'ended') return;
-      session.locked = false;
-      state.ui.feedback = null;
-      if (!session.timed && session.completed >= session.countTarget) {
-        finishSession('count');
-        return;
-      }
-      if (session.timed && currentElapsedMs(session) / 1000 >= session.limitSec) {
-        finishSession('time');
-        return;
-      }
-      selectNextMemoryCard(session);
-    }, MEM.WRONG_FEEDBACK_MS);
+    startMemoryFeedbackTimer(session);
   }
 
   /** 留下韵母、藏起键位：按下它对应的键。 */
@@ -1538,8 +1628,9 @@
 
   /**
    * 留下键位、藏起韵母：在输入框里打出该键的全部韵母。
-   * 单韵母直接输入；双韵母需要两个都打对（如 inguai / ing/uai，顺序不限，大小写不限）。
-   * 空格保留给“结束本组”，所以双韵母请连写或用 / , 分隔。
+   * 单韵母直接输入；双韵母自动识别、自动锁定：打完整第一个韵母后继续打第二个即可，
+   * 不必输入 `/`（顺序不限，大小写不限；`/` `,` 仍兼容）。
+   * 空格保留给“结束本组”。
    */
   function processMemoryInput(value, inputEl) {
     const session = state.session;
@@ -1553,6 +1644,8 @@
     const raw = String(value || '').trim().toLowerCase();
     if (!raw) {
       mem.spellingBuffer = '';
+      mem.lockedCount = 0;
+      updateMemoryLockDom(mem);
       return;
     }
     session.keystrokes += 1;
@@ -1561,6 +1654,7 @@
     const match = MEM.matchFinals(finals, raw);
     if (match.complete) {
       mem.spellingBuffer = match.buffer;
+      mem.lockedCount = finals.length;
       mem.inputMode = 'text';
       state.ui.feedback = null;
       state.ui.targetKey = null;
@@ -1570,7 +1664,9 @@
     }
     if (match.prefix) {
       mem.spellingBuffer = raw;
+      mem.lockedCount = match.lockedCount || 0;
       mem.inputMode = 'text';
+      updateMemoryLockDom(mem);
       return;
     }
     if (inputEl) inputEl.value = '';
@@ -1758,12 +1854,19 @@
   function pauseSession() {
     const session = state.session;
     if (!session || session.stage !== 'running' || !session.started) return;
-    if (session.locked) return;
+    const memoryFeedback = session.mode === 'memory' && session.memory && session.memory.phase === 'feedback';
+    if (session.locked && !memoryFeedback) return;
     if (session.mode === 'memory' && session.memory && session.memory.phase === 'preview') {
       const m = session.memory;
       m.previewRemainingMs = Math.max(0, m.previewRemainingMs - (performance.now() - (m.previewStartedAt || performance.now())));
       m.previewStartedAt = null;
       stopMemoryPreviewTimer();
+    }
+    if (memoryFeedback) {
+      const m = session.memory;
+      m.feedbackRemainingMs = Math.max(0, m.feedbackRemainingMs - (performance.now() - (m.feedbackStartedAt || performance.now())));
+      m.feedbackStartedAt = null;
+      stopMemoryFeedbackTimer();
     }
     session.elapsedMs = currentElapsedMs(session);
     session.elapsedSec = session.elapsedMs / 1000;
@@ -1783,6 +1886,10 @@
     if (session.mode === 'memory' && session.memory && session.memory.phase === 'preview') {
       session.memory.previewStartedAt = performance.now();
       startMemoryPreviewTimer(session);
+    }
+    if (session.mode === 'memory' && session.memory && session.memory.phase === 'feedback') {
+      session.memory.feedbackStartedAt = performance.now();
+      startMemoryFeedbackTimer(session);
     }
     renderAll();
     blurActive();
@@ -1937,7 +2044,7 @@
     stopTick();
     clearFlashTimer();
     stopMemoryPreviewTimer();
-    stopMemoryAdvanceTimer();
+    stopMemoryFeedbackTimer();
     let elapsedMs = currentElapsedMs(session);
     if (session.stage === 'ready' || !session.started) elapsedMs = 0;
     if (session.timed && session.limitSec) elapsedMs = Math.min(elapsedMs, session.limitSec * 1000);
@@ -3325,7 +3432,7 @@
     bindEvents();
     renderAll();
     window.__HEJIAN__ = {
-      version: '1.4.0',
+      version: '1.4.1',
       getState: function () { return state; },
       startDrill: startDrill,
       startArticle: startArticleRequest,

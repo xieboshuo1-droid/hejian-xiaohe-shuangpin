@@ -5608,6 +5608,29 @@ h1, h2, h3, h4, p {
   border-color: rgba(178, 72, 54, 0.34);
 }
 
+.memory-card--retry {
+  border-color: rgba(178, 72, 54, 0.34);
+}
+
+.memory-lock-note {
+  margin-top: 1px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--jade-soft);
+  color: var(--jade);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.memory-lock-note[hidden] {
+  display: none;
+}
+
+.memory-countdown--feedback {
+  margin-top: 2px;
+}
+
 .memory-feedback-note {
   display: flex;
   flex-direction: column;

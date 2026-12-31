@@ -171,7 +171,24 @@ test('cardQuestion：单韵母与双韵母都只围绕键位/韵母；藏哪半�
   assert.equal(q.isMulti, false);
 });
 
-test('输入匹配：单韵母、双韵母都要对、顺序不限、连写或分隔、ü 变体', () => {
+test('输入匹配：单韵母、双韵母都要对、顺序不限、连写或分隔、ü 变体、自动锁定', () => {
+  assert.equal(M.RETRY_FEEDBACK_MS, 3000, '答错后应先看 3 秒再重打');
+  // 自动锁定：打完整第一个韵母就 lockedCount=1，不用打 /；全部打对才 complete
+  assert.equal(M.matchFinals(['ing', 'uai'], 'i').lockedCount, 0);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'ing').lockedCount, 1);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'ing').complete, false);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'ingu').lockedCount, 1);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'inguai').lockedCount, 2);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'uai').lockedCount, 1);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'uaiing').complete, true);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'uaiing').lockedCount, 2);
+  assert.equal(M.matchFinals(['ing', 'uai'], 'x').lockedCount, 0);
+  assert.equal(M.matchFinals(['uan', 'üan'], 'uan').lockedCount, 1);
+  assert.equal(M.matchFinals(['uan', 'üan'], 'uanvan').complete, true);
+  assert.equal(M.matchFinals(['uan', 'üan'], 'uanvan').lockedCount, 2);
+  assert.equal(M.matchFinals(['ing'], 'in').lockedCount, 0);
+  assert.equal(M.matchFinals(['ing'], 'ing').lockedCount, 1);
+  assert.equal(M.matchFinals(['ing'], '').lockedCount, 0);
   // 单韵母
   assert.equal(M.matchSpelling('ing', 'i').prefix, true);
   assert.equal(M.matchSpelling('ing', 'in').prefix, true);
